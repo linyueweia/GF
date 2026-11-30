@@ -190,7 +190,55 @@ else
     ok "无 /memory 节点（与官方 T6 口径一致）"
 fi
 
-# ---------- ⑫ 挂根/控制台复合门禁 ----------
+# ---------- ⑫ 规格书（DC-A588-V04）接口逐项对账 ----------
+# 每一条都写清"规格书怎么要求 → 落到哪个节点"，红一条就是板上少一个功能。
+# ① WiFi：AP6275P = PCIe 版，需要 PERST# + WL_REG_ON 两路都到位
+node 'pcie@fe170000' | grep -q 'status = "okay"' \
+    && ok "WiFi 宿主 pcie2x1l0(fe170000) okay" || fail "pcie2x1l0 未开（WiFi 无宿主）"
+node 'wifi-wl-reg-on' | grep -q 'regulator-always-on' \
+    && ok "WL_REG_ON(GPIO0_C4) 有 always-on 供电节点" \
+    || fail "缺 WL_REG_ON 供电（模组断电，PCIe 扫不到 43752，无 wlan0）"
+node 'wifi-wl-reg-on' | grep -q 'gpio = <0x[0-9a-f]* 0x14' \
+    && ok "WL_REG_ON 绑在 GPIO0 第 20 脚（RK_PC4）" || true
+# ② 双千兆：板载 GMAC0 + PCIe 上的 RTL8111
+node 'ethernet@fe1b0000' | grep -q 'status = "okay"' \
+    && ok "板载千兆 gmac0 okay" || fail "gmac0 未开（少一个网口）"
+node 'pcie@fe180000' | grep -q 'status = "okay"' \
+    && ok "第二网口 RTL8111 宿主 pcie2x1l1 okay" || fail "pcie2x1l1 未开（第二个 RJ45 不来）"
+# ③ USB：1 OTG + 3 XHCI Host + 2 组 EHCI/OHCI
+node 'usb@fc000000' | grep -q 'dr_mode = "otg"' \
+    && ok "USB OTG 口(fc000000) dr_mode=otg（刷机/调试口）" \
+    || fail "usb@fc000000 不是 otg（OTG 口退化成纯 Host）"
+for a in fc400000 fcd00000; do
+    node "usb@$a" | grep -q 'dr_mode = "host"' \
+        && ok "USB Host(f$a) dr_mode=host" || fail "usb@$a 未配 host"
+done
+n=0
+for a in fc800000 fc840000 fc880000 fc8c0000; do
+    node "usb@$a" | grep -q 'status = "okay"' && n=$((n+1))
+done
+[[ "$n" -eq 4 ]] && ok "USB2.0 EHCI/OHCI 四控制器全开（4 个 2.0 座子）" \
+    || fail "USB2.0 控制器只开了 $n/4"
+# ④ 串口：调试 ttyS2 + 三路对外的 ttyS0/S3/S7；uart8(蓝牙)/uart9(4G) 厂商真件均关
+for a in feb50000 feb60000 feba0000 fd890000; do
+    node "serial@$a" | grep -q 'status = "okay"' || fail "serial@$a 未开（少一路串口）"
+done
+ok "串口 ttyS2/ttyS3/ttyS7/ttyS0 全开"
+node 'serial@febb0000' | grep -q 'status = "disabled"' \
+    && ok "uart8 保持关闭（厂商蓝牙 platdata 件不在本树）" || fail "uart8 被打开（白占 BT 四线）"
+node 'serial@febc0000' | grep -q 'status = "disabled"' \
+    && ok "uart9 保持关闭（厂商真件同款；4G 走 USB 不走 UART）" || fail "uart9 被打开（与厂商真件不符）"
+# ⑤ 存储 / 扩展
+node 'sata@fe210000' | grep -q 'status = "okay"' && ok "SATA3.0 okay" || fail "SATA 未开"
+node 'mmc@fe2c0000' | grep -q 'status = "okay"' && ok "TF 卡 sdmmc okay" || fail "TF 卡未开"
+node 'mmc@fe2e0000' | grep -q 'status = "okay"' && ok "eMMC sdhci okay" || fail "eMMC 未开"
+node 'mmc@fe2d0000' | grep -q 'status = "disabled"' \
+    && ok "SDIO 关闭（WiFi 走 PCIe，不与蓝牙 uart8 抢 GPIO3_A0..A5）" || fail "SDIO 被打开"
+node 'can@fea50000' | grep -q 'status = "okay"' && ok "CAN0 okay" || fail "CAN0 未开"
+node 'pcie@fe190000' | grep -q 'status = "disabled"' \
+    && ok "mini-PCIe 4G lane(fe190000) 关闭（与厂商真件一致）" || true
+
+# ---------- ⑬ 挂根/控制台复合门禁 ----------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "$SCRIPT_DIR/console-rootfs-gate.py" ]]; then
     if python3 "$SCRIPT_DIR/console-rootfs-gate.py" "$DTB" >/dev/null 2>&1; then

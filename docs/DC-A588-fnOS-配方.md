@@ -137,3 +137,19 @@ hk 历史事故：内联副本与 assets 并存 → CI 落地缺段 → 服务�
 loop 节点竞态）留下的自造路径。既然 hk 的 losetup + mount 在 run#63 跑通，
 `build-a588-fnos.sh` 第 3) 段已逐句改回 hk 写法（挂 p1 写 DTB/fnEnv/board.json
 → 挂 p2 做 OS 修复 → 统一 umount），镜像产物不受影响，行为与 hk 完全同构。
+
+## 规格书（DC-A588-V04）逐项对账
+
+| 规格书条目 | 落到哪个节点 | 状态 | 备注 |
+|---|---|---|---|
+| 双千兆 RJ45 | `ethernet@fe1b0000`(GMAC0) + `pcie2x1l1`(RTL8111) | 开 | 板上第二个口走 PCIe 网卡 |
+| WiFi6 + BT5.0（AP6275P） | `pcie2x1l0` + PERST#=GPIO1_B4 + WL_REG_ON=GPIO0_C4 | 开 / BT 关 | BT 走 uart8，厂商驱动不在本树 |
+| USB 5×Host + 1×OTG | fc400000/fcd00000 host、fc000000 otg、EHCI/OHCI×2 | 开 | 厂商真件同款 |
+| SATA3.0 | `sata@fe210000` | 开 | |
+| eMMC / TF | `mmc@fe2e0000` / `mmc@fe2c0000` | 开 | hs400es / sdr104 |
+| CAN | `can@fea50000` | 开 | can1/can2 真件关 |
+| HDMI OUT ×2 / IN ×1 | `hdmi@fde80000`/`fde a0000`/`hdmi_receiver@fdee0000` | 开 | |
+| 串口 ×4 | uart0/2/3/7 | 开 | ttyS0/S2/S3/S7 |
+| 4G mini-PCIe | `vcc-3v8-4g` 供电开着，`pcie@fe190000` 关 | 部分 | 厂商真件同样关；插卡带电但无数据通道 |
+| LVDS / EDP / MIPI DSI / CSI | 全关 | 不做 | 规格书注明"与 HDMI 复用、默认不贴"；厂商真件 EDP 虽 okay 但无面板件 |
+| 红外遥控 | `pwm@febe0030` | 关 | remotectl 为 Android BSP 驱动，本树无 |

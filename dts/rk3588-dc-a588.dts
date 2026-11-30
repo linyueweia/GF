@@ -23,7 +23,9 @@
  *   · /chosen 无 bootargs —— root 由引导器现场取（2026-11-30 挂根事故）
  *   · fiq-debugger 不存在（unifreq 树本就没有）→ uart2 直出 ttyS2
  *   · 蓝牙关闭（厂商 wireless-bluetooth/bluetooth-platdata 驱动不在本树，
- *     项目为 NAS/软路由本就不用蓝牙，uart8 让位）
+ *     项目为 NAS/软路由本就不用蓝牙，uart8 让位）；WiFi 的 WL_REG_ON
+ *     改用 always-on regulator-fixed 上电（厂商靠 rfkill-wlan 驱动拉高）
+ *   · USB OTG 口(fc000000) 写 dr_mode="otg"：厂商真件与官方 T6 同为 otg
  *   · IR（pwm11 remotectl）不移植 —— remotectl 是 Android BSP 厂商驱动，
  *     unifreq 树没有；NAS 不用遥控
  *   · LCD/MIPI/触摸/摄像头全套厂商件不移植 —— 本板无屏无摄像头
@@ -275,6 +277,25 @@
 		pinctrl-0 = <&vcc_4g_en>;
 		regulator-enable-ramp-delay = <500>;
 		regulator-ramp-delay = <10000>;
+	};
+
+	/* AP6275P 的 WL_REG_ON（厂商 DTS 里 WIFI,poweren_gpio）= GPIO0_C4。
+	 * 厂商固件由 wlan-platdata（wifi_chip_type = "ap6275p"）背后的
+	 * rfkill-wlan 驱动拉高；该驱动属于厂商平台件，不在 unifreq 6.18 树里，
+	 * 所以这里换成 always-on 的 regulator-fixed 上电。
+	 *
+	 * 不补的后果：模组 WiFi 核始终断电 → PCIe 总线上根本扫不到 43752
+	 * （lspci 没有 14e4:449d）→ brcmfmac 无从 probe → 没有 wlan0。
+	 * 这是"PCIe 宿主配对了但 WiFi 还是开不起来"的第一嫌疑点。 */
+	wifi_wl_reg_on: wifi-wl-reg-on {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi_wl_reg_on";
+		gpio = <&gpio0 RK_PC4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_poweren_gpio>;
 	};
 };
 
@@ -596,6 +617,13 @@
 			rockchip,pins = <3 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
+
+	wireless-wlan {
+		/* WL_REG_ON 上电脚（出厂 pinctrl 组名同厂商：wifi_poweren_gpio） */
+		wifi_poweren_gpio: wifi-poweren-gpio {
+			rockchip,pins = <0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
 };
 
 &pcie2x1l0 {
@@ -735,13 +763,15 @@
 	pinctrl-0 = <&uart7m1_xfer>;
 };
 
-/* 4G 模组串口（mini-PCIe 形态，与蓝牙无关） */
 &uart9 {
-	status = "okay";
-	pinctrl-0 = <&uart9m0_xfer>;
+	/* 4G 模组串口：厂商真件 &uart9 disabled（4G 走 mini-PCIe 的 USB，
+	 * 不是 UART），这里跟着关，避免白占 uart9m0 四个脚。4G 座供电
+	 * vcc-3v8-4g 仍保留（插卡即带电，符合规格书 3.8V 要求）。 */
+	status = "disabled";
 };
 
-/* USB：厂商版 usbdrd3_0(host+extcon)/usbhost3_0 → 本树 usb_host*_xhci 全 host */
+/* USB：厂商真件 usbdrd3_0(otg) / usbdrd3_1(host) / usbhost3_0(host)。
+ * 规格书要求 1 路 USB OTG（刷机/调试，可切 Host）+ 5 路 Host。 */
 &usbdp_phy0 {
 	rockchip,dp-lane-mux = <2 3>;
 	status = "okay";
@@ -753,7 +783,10 @@
 };
 
 &usb_host0_xhci {
-	dr_mode = "host";
+	/* fc000000 = usbdrd3_0，厂商真件 dr_mode = "otg"（串口调试/刷机口）。
+	 * 官方 T6 固件同样写 otg（且不带 role-switch，靠 dwc3 的 OTG 状态机），
+	 * 插 U 盘按 Host 走、插主机按 Device 走，两种都成立。 */
+	dr_mode = "otg";
 	status = "okay";
 };
 

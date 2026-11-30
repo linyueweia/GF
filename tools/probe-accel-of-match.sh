@@ -38,6 +38,21 @@ if [[ -z "$MODBASE" ]]; then
 fi
 echo "  模块目录: ${MODBASE#$WORK}"
 
+# ---------- 顺带清点用户态资源（只报信息，不判红）----------
+# DTB 对了也可能"WiFi 开不了 / GPU 无加速"：那属于固件与用户态库缺失，
+# 和 DTB 无关。这里把判据一次性打出来，省得刷机后再猜。
+echo "  --- 用户态资源清点"
+FW="$(find "$WORK" -path '*/firmware/brcm/*' -name 'brcmfmac*pcie*.bin' 2>/dev/null | head -5)"
+if [[ -n "$FW" ]]; then
+    echo "$FW" | sed "s#$WORK##" | sed 's/^/      FW /'
+else
+    echo "::warning::rootfs 里没有 brcmfmac*pcie*.bin —— AP6275P 的 wlan0 起不来，与 DTB 无关"
+fi
+for pat in 'libmali*' 'librknn*' 'librga*' 'librockchip_mpp*'; do
+    n="$(find "$WORK" -name "$pat" 2>/dev/null | wc -l | tr -d ' ')"
+    echo "      $pat ×$n"
+done
+
 FOUND=0
 for ko in rkgpu_bifrost_csf.ko rknpu.ko rk_vcodec.ko rga3.ko; do
     f="$(find "$MODBASE" -name "$ko" | head -1)"

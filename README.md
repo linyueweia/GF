@@ -40,13 +40,13 @@
 | GPU | `gpu@fb000000` compatible 两串：`rockchip,rk3588-mali-csf` + `arm,mali-valhall`，okay；`gpu-panthor` 保持 disabled | 官方 T6 DTB 逐字同款。本内核 `DRM_PANFROST=m`/`DRM_PANTHOR=m`，`arm,mali-bifrost` 会被 panfrost 抢、`arm,mali-valhall-csf`/`rockchip,rk3588-mali` 会被 panthor 抢 |
 | NPU | `rockchip,rk3588-rknpu` 三核一体（fdab 三段 reg）+ `iommu@fdab9000` 四 bank；`npu@fdac/fdad` 与 `iommu@fdaca/fdada` 保持 disabled | 官方 T6 DTB 逐节点；lyw-hk 实机三核 +63% |
 | VPU/JPEG/RGA/IEP/AV1 | `mpp-service` + `rkv-decoder-v2` + `rkv-encoder-v2-core` ×2 + rga3/jpege/jpegd/iep 全开 | 飞牛厂商模块 of_match（lyw-hk 取证） |
-| WiFi AP6275P | `pcie2x1l0@fe170000` okay + PERST#=GPIO1_B4 + skip-scan-in-resume | r35/真件对照，实机 WiFi 正常 |
+| WiFi AP6275P | `pcie2x1l0@fe170000` okay + PERST#=GPIO1_B4 + skip-scan-in-resume + **WL_REG_ON(GPIO0_C4) always-on regulator** | 厂商靠 wlan-platdata 的 rfkill-wlan 拉 WL_REG_ON，本树无该驱动，改固定 regulator 上电；缺则 PCIe 扫不到 43752 |
 | 千兆口 | gmac0 rgmii-rxid + tx_delay + `eee-broken-1000t` | RTL8211F 静默丢包（H88K 实机踩过） |
 | HDMI 出 ×2 | hdmi0/1 okay + vp0/vp1 endpoint 图 | 出厂 okay |
 | HDMI 入 | hdmi_receiver okay + det GPIO2_13 | 出厂 okay |
 | eMMC/TF | hs400es / sdr104 | 出厂参数 |
-| USB | usb_host0/1/2_xhci 全 host | 出厂 usbdrd3 host+extcon 的主线等价 |
-| 串口 | uart2 okay（无 fiq-debugger，官方树本来就没有） | console=ttyS2,1500000 |
+| USB | `usb@fc000000` **otg**（OTG/刷机口）+ `fc400000`/`fcd00000` host + 2 组 EHCI/OHCI | 厂商真件 usbdrd3_0=otg、usbdrd3_1/usbhost3_0=host；官方 T6 同为 otg |
+| 串口 | uart0/2/3/7 okay（ttyS0/S2/S3/S7），uart8(蓝牙)/uart9(4G) 关 | 厂商真件同款；console=ttyS2,1500000 |
 | RTC/音频/CAN/4G 供电 | hym8563 / es8388(主线 simple-card) / can0 / vcc-3v8-4g | 出厂 okay |
 | 蓝牙 | **不移植**（bluetooth-platdata 驱动不在本树；NAS 不用） | 裁定 |
 | IR 遥控 | **不移植**（remotectl 是 Android BSP 厂商驱动，本树没有） | 已知边界 |
