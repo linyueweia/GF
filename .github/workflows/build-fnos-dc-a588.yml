@@ -122,6 +122,12 @@ jobs:
           mv "base/$RAW_NAME" base/fnnas-base.img
           sudo parted -s base/fnnas-base.img unit s print || true
 
+      - name: board.json 判据自测（正例 + 6 负例，秒级）
+        run: |
+          set -e
+          chmod +x tools/tests/board-json-check-test.sh
+          bash tools/tests/board-json-check-test.sh
+
       - name: Assemble fnOS image
         run: |
           set -e
