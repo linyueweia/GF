@@ -71,8 +71,9 @@ python3 - "$IMG" "$UBOOT" "$UB_OFF" "$UB_END" <<'PY'
 import sys
 img, ub, off, end = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 payload = open(ub, 'rb').read()
-if len(payload) > end - off:
-    payload = payload[:end - off]
+if len(payload) < end - off:
+    sys.exit(f"✗ u-boot 载荷不足（需要 {end-off} B，实际 {len(payload)} B）")
+payload = payload[:end - off]
 size0 = __import__('os').path.getsize(img)   # 注入前尺寸 —— 绝不许改变
 with open(img, 'r+b') as f:
     f.seek(off)
@@ -91,9 +92,17 @@ print(f"  ✓ 注入完成（尺寸保持 {size1} B，GPT 保留 + RKNS + FIT �
 PY
 
 echo
-echo "==== 3) 离线写入板级两件（debugfs，免 loop/mount）===="
+echo "==== 3) 离线写入板级件（debugfs，免 loop/mount）===="
 TMPD="$(mktemp -d)"
-trap 'rm -rf "$TMPD"' EXIT
+LOOP=""
+ROOT_MNT=""
+cleanup_all() {
+    mountpoint -q "${ROOT_MNT:-}" 2>/dev/null && umount "$ROOT_MNT" 2>/dev/null || true
+    [[ -n "$LOOP" ]] && losetup -d "$LOOP" 2>/dev/null || true
+    rm -rf "$TMPD"
+}
+trap cleanup_all EXIT
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # p1 几何：从 parted 实测读取（不硬编码）；每条子命令兜底 || true 防静默退出
 parted -s "$IMG" unit B print > "$TMPD/parted.txt" 2>/dev/null || \
@@ -156,6 +165,26 @@ grep -q "^kernelfile=$KERNEL$"            <<<"${GREPENV:-}" || fail "fnEnv kerne
 if grep -q '^initrdfile=' <<<"${GREPENV:-}"; then fail "fnEnv 不应有 initrdfile（官方无 initrd）"; fi
 sed 's/^/     /' <<<"$GREPENV"
 
+# 3.4b board.json —— 单一来源：assets/dc-a588/board.json（model / led）
+#     hk 历史事故：装配段内联写死一份与 assets 并存，CI 落地的是缺段的那份
+#     → fnOS 服务每开机 failed。现在只拷 assets 那份；判据由
+#     tools/board-json-check.py 单点定义（镜像自证同一份）。
+BOARD_SRC="$SELF_DIR/assets/dc-a588/board.json"
+BOARD_CHECK="$SELF_DIR/tools/board-json-check.py"
+if debugfs -R 'stat /board.json' "$TMPD/p1.img" >/dev/null 2>&1; then
+    [[ -f "$BOARD_SRC"   ]] || fail "缺 $BOARD_SRC（board.json 单一来源）"
+    [[ -f "$BOARD_CHECK" ]] || fail "缺 $BOARD_CHECK（board.json 判据）"
+    python3 "$BOARD_CHECK" "$BOARD_SRC" || fail "board.json 判据未通过"
+    { echo "rm /board.json"; echo "write $BOARD_SRC /board.json"; } > "$TMPD/cmd.txt"
+    debugfs -w -f "$TMPD/cmd.txt" "$TMPD/p1.img" >/dev/null 2>&1 || fail "debugfs 写 board.json 失败"
+    debugfs -R "dump /board.json $TMPD/board.json.readback" "$TMPD/p1.img" >/dev/null 2>&1 \
+        || fail "board.json 读回失败"
+    python3 "$BOARD_CHECK" "$TMPD/board.json.readback" --quiet || fail "board.json 落盘判据未通过"
+    ok "board.json ← assets/dc-a588/board.json（model + work LED；fan=[] 本板无风扇）"
+else
+    echo "  · p1 无 board.json（跳过，不判失败）"
+fi
+
 # 3.5 清掉会抢引导的东西（不存在则忽略）
 { echo "rmdir /extlinux"; } > "$TMPD/cmd.txt"
 debugfs -R 'ls -l /' "$TMPD/p1.img" 2>/dev/null \
@@ -169,8 +198,88 @@ sync
 ok "p1 已写回镜像（offset=$P1_OFF，loop/mount 全程未使用）"
 
 echo
+echo "==== 3.7) OS 层修复（挂 p2 rootfs —— hk 3.6/3.6b 同款）===="
+# mask 必然失败的服务（判据与 hk 同款）：
+#   nut-monitor / nut-server  无 UPS → 必 failed
+#   exim4                     只有 /etc/init.d/exim4（SysV），旧式只查 *.service
+#                             从不命中，systemd-sysv-generator 生成后启动即 failed
+# DC-A588 板级裁定（与 hk 唯一不同处）：本板无风扇硬件（厂商 DTS / 官方真件
+#   DTB 均无 pwm-fan 节点）→ pwm-fancontrol 永远无法成功，一并 mask；
+#   hk 不 mask 是因为 H88K 有风扇（board.json 的 fan 段是它的配置源）。
+LOOP="$(losetup -fP --show "$IMG")"
+ROOT_MNT="$(mktemp -d)"
+sleep 1
+[[ -e "${LOOP}p2" ]] || fail "镜像没有 p2 (rootfs)"
+mount "${LOOP}p2" "$ROOT_MNT" || fail "挂载 rootfs 失败"
+ok "p2 = $(lsblk -no FSTYPE "${LOOP}p2")"
+
+DC_MASK="nut-monitor nut-server exim4"
+for u in $DC_MASK; do
+    hit=0
+    for d in "$ROOT_MNT/etc/systemd/system" "$ROOT_MNT/usr/lib/systemd/system" "$ROOT_MNT/lib/systemd/system"; do
+        [[ -f "$d/$u.service" && ! -L "$d/$u.service" ]] && hit=1
+    done
+    [[ -f "$ROOT_MNT/etc/init.d/$u" ]] && hit=1      # SysV 也算命中
+    if [[ "$hit" = 1 ]]; then
+        ln -sf /dev/null "$ROOT_MNT/etc/systemd/system/$u.service"
+        ok "mask $u.service"
+    else
+        echo "  · $u 不在镜像里（跳过）"
+    fi
+done
+
+# 自证①：存在就必须真 masked（unit 或 SysV 任一形态）
+for u in $DC_MASK; do
+    if [[ -e "$ROOT_MNT/etc/systemd/system/$u.service" || -e "$ROOT_MNT/usr/lib/systemd/system/$u.service" \
+          || -e "$ROOT_MNT/lib/systemd/system/$u.service" || -f "$ROOT_MNT/etc/init.d/$u" ]]; then
+        if [[ -L "$ROOT_MNT/etc/systemd/system/$u.service" ]] \
+           && [[ "$(readlink "$ROOT_MNT/etc/systemd/system/$u.service")" == "/dev/null" ]]; then
+            ok "自证 $u 已指向 /dev/null"
+        else
+            fail "$u 存在于镜像但未真正 masked（systemd unit 或 /etc/init.d 脚本）"
+        fi
+    fi
+done
+# 自证②：pwm-fancontrol 必须 mask（与 hk 相反：H88K 有风扇不许 mask）
+ln -sf /dev/null "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service"
+[[ "$(readlink "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service")" == "/dev/null" ]] \
+    || fail "pwm-fancontrol mask 失败"
+ok "mask pwm-fancontrol.service（本板无风扇硬件）"
+
+# 3.7b MAC 稳定 + NPU 三核钉死件（hk 3.6b 同款模式，DC-A588 版）
+install -Dm755 "$SELF_DIR/assets/dc-a588/dc-a588-set-mac.sh" \
+    "$ROOT_MNT/usr/local/sbin/dc-a588-set-mac.sh" || fail "装 dc-a588-set-mac.sh 失败"
+install -Dm644 "$SELF_DIR/assets/dc-a588/dc-a588-fix-macs.service" \
+    "$ROOT_MNT/etc/systemd/system/dc-a588-fix-macs.service" || fail "装 dc-a588-fix-macs.service 失败"
+mkdir -p "$ROOT_MNT/etc/systemd/system/multi-user.target.wants"
+ln -sf ../dc-a588-fix-macs.service \
+    "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fix-macs.service" \
+    || fail "使能 dc-a588-fix-macs.service 失败"
+[[ -x "$ROOT_MNT/usr/local/sbin/dc-a588-set-mac.sh" ]] \
+    || fail "自证：dc-a588-set-mac.sh 未就位或不可执行"
+[[ -L "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fix-macs.service" ]] \
+    || fail "自证：dc-a588-fix-macs.service 未 enable"
+ok "已装 MAC 稳定件（gmac0/RTL8111 无出厂 MAC → serial+设备路径派生稳定地址）"
+
+install -Dm755 "$SELF_DIR/assets/dc-a588/dc-a588-fix-rknn-core.sh" \
+    "$ROOT_MNT/usr/local/sbin/dc-a588-fix-rknn-core.sh" || fail "装 dc-a588-fix-rknn-core.sh 失败"
+install -Dm644 "$SELF_DIR/assets/dc-a588/dc-a588-fix-rknn-core.service" \
+    "$ROOT_MNT/etc/systemd/system/dc-a588-fix-rknn-core.service" || fail "装 dc-a588-fix-rknn-core.service 失败"
+ln -sf ../dc-a588-fix-rknn-core.service \
+    "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fix-rknn-core.service" \
+    || fail "使能 dc-a588-fix-rknn-core.service 失败"
+[[ -x "$ROOT_MNT/usr/local/sbin/dc-a588-fix-rknn-core.sh" ]] \
+    || fail "自证：dc-a588-fix-rknn-core.sh 未就位或不可执行"
+[[ -L "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fix-rknn-core.service" ]] \
+    || fail "自证：dc-a588-fix-rknn-core.service 未 enable"
+ok "已装 NPU 钉死件（rknnlite 默认 core_mask AUTO→ALL 三核并行；本板 DTB 三核全开，与 hk 钉 CORE_0 的差异已注明）"
+
+sync
+umount "$ROOT_MNT" 2>/dev/null || true; losetup -d "$LOOP" 2>/dev/null || true
+rmdir "$ROOT_MNT"; LOOP=""; ROOT_MNT=""; trap - EXIT; rm -rf "$TMPD"
+
+echo
 echo "==== 4) GPT 自洽（备份表落镜像末尾 + 全字段 CRC）===="
-SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 python3 "$SELF_DIR/tools/gpt-fix.py" "$IMG" --apply || { echo "❌ GPT 修复/复检失败"; exit 1; }
 
 echo

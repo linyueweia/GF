@@ -1,0 +1,18 @@
+[Unit]
+Description=DC-A588: pin rknnlite default core_mask to NPU_CORE_ALL (board DTB enables all 3 NPU cores)
+Documentation=https://github.com/linyueweia/GF
+# /vol1（fnOS 存储池）由 trim_init.service 挂载，ai-runtime 应用就在 /vol1/@appcenter。
+# 必须等 trim_init 完成，否则库文件还看不到；同时不要加 Before=ai_manager.service
+# （hk 教训：那样写会把启动链拖慢 90 秒）。
+After=local-fs.target trim_init.service
+ConditionPathExists=/usr/local/sbin/dc-a588-fix-rknn-core.sh
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dc-a588-fix-rknn-core.sh
+# 脚本自身零等待（/vol1 未挂就直接 exit 0），这里只是兜底
+TimeoutStartSec=60
+RemainAfterExit=no
+
+[Install]
+WantedBy=multi-user.target

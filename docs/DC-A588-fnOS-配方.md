@@ -99,3 +99,28 @@ lsblk                             # eMMC/TF/SATA
   换 root= 指向 p2）——但那属于自造引导链，除非三件套实机失败才考虑。
 - WiFi 起不来：先 `lspci` 看 43752 是否枚举（DT 层），再看固件
   brcmfmac43752-pcie.bin 是否被 fnOS rootfs 携带。
+
+## 七、对齐 hk 的板级件（2026-11-30 深夜补齐，"彻底完美一致"）
+
+hk 配方里四件 OS/板级层的东西，GF 全部按 hk 模式移植（判定差异逐条注明）：
+
+| # | 件 | hk（H88K） | GF（DC-A588） | 依据 |
+|---|---|---|---|---|
+| 1 | board.json | assets/h88k（2 LED + 1 fan） | assets/dc-a588（1 work LED + fan:[]） | 板上只有一颗 work LED（GPIO3_B7）；无 pwm-fan 节点 |
+| 2 | mask 服务 | nut-monitor/nut-server/exim4 | 同款三条 + **pwm-fancontrol** | 本板无风扇硬件，服务必然 failed；hk 不 mask 是因为 H88K 有风扇 |
+| 3 | MAC 稳定件 | h88k-set-mac（r8169×2 + GMAC 无出厂 MAC） | dc-a588-set-mac（r8169 + dwmac_rk） | 真件 DTB ethernet@fe1b0000 无 mac-address 属性，与 hk 教训同源 |
+| 4 | NPU 钉死件 | 钉 NPU_CORE_0（官方 T6 DTB 只开 core0） | 钉 **NPU_CORE_ALL**（本仓 DTB 三核全开） | rknnlite 默认 AUTO 随机选核；两板 DTB 意图不同故钉值不同 |
+
+判据单一真源：tools/board-json-check.py（构建期与镜像自证共用同一份代码，
+hk 历史事故：内联副本与 assets 并存 → CI 落地缺段 → 服务每开机 failed）。
+
+## 八、CI 事故记录（2026-11-30 晚，两仓三败，全部定位）
+
+| run | 仓 | 失败步 | 根因 | 修复 |
+|---|---|---|---|---|
+| hk #61/#62 | lyw-hk | Fetch base image（还没下载） | **匿名 GitHub API 限流 403**：tag 自适应 curl 不带 Token，匿名限额 60 次/h/IP，runner 共享出口 IP 常耗尽；同 commit run#60（10-28）成功纯属当时 IP 运气 | curl 加 `Authorization: Bearer github.token`（hk 93be51cf / GF 同步修） |
+| GF run#6 | GF | 镜像自证第 4 步 | 自证脚本 btrfs 魔数偏移读错：`_BHRfS_M` 在分区起点 +65536 **+64**（superblock = csum32+fsid16+bytenr8+flags8 后才是 magic），且魔数是 8 字节不是 7 字节 | 按 +65600 读 8 字节比对 `_BHRfS_M`（本地 mkfs.btrfs 实测） |
+| GF run#3/#5 | GF | 装配 p1 挂载 | step2 注入 u-boot 后误加 `truncate` 把整盘削到 16MiB → GPT 备份表丢失 | 删 truncate + 尺寸不变断言（55cd159 已修，hk 标准脚本本无此行） |
+
+另：u-boot 载荷窗口 [17408B, 16MiB) 需精确填满（16759808 B），strict 校验
+（hk 同款：不足即 fail）首跑即抓到旧文件短 110KB，已补零并更新 SHA256SUMS。

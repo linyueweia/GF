@@ -1,0 +1,14 @@
+{
+  "model": {
+    "id": "dcztl,dc-a588",
+    "name": "DCZTL DC-A588"
+  },
+  "led": [
+    {
+      "name": "WORK-LED",
+      "sysfs": "work",
+      "trigger": "heartbeat"
+    }
+  ],
+  "fan": []
+}
