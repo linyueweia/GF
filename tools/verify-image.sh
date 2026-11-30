@@ -59,7 +59,17 @@ python3 "$(dirname "$0")/gpt-fix.py" "$IMG" --apply && ok "GPT 全字段自洽"
 
 echo "---- 3) 离线校验 p1（debugfs，免 loop/mount）----"
 TMPD="$(mktemp -d)"
-trap 'rm -rf "$TMPD"' EXIT
+LOOP=""
+ROOT_MNT=""
+# 统一 cleanup（hk 同款）：一处定义、一处 trap —— 后面再 trap 会顶掉前面的，
+# 临时目录就漏了（旧写法两段 trap 覆盖，TMPD 从不回收）。
+cleanup() {
+    mountpoint -q "${ROOT_MNT:-}" 2>/dev/null && umount "$ROOT_MNT" 2>/dev/null || true
+    [[ -n "${LOOP:-}" ]] && losetup -d "$LOOP" 2>/dev/null || true
+    [[ -n "${ROOT_MNT:-}" ]] && rmdir "$ROOT_MNT" 2>/dev/null || true
+    rm -rf "$TMPD"
+}
+trap cleanup EXIT
 
 parted -s "$IMG" unit B print > "$TMPD/parted.txt" 2>/dev/null \
     || fail "parted 读分区表失败"
@@ -131,12 +141,6 @@ PY
 echo "---- 5) OS 层修复自证（挂 p2，hk verify 同款）----"
 LOOP="$(losetup -fP --show "$IMG")"
 ROOT_MNT="$(mktemp -d)"
-mkdir -p "$TMPD/root"
-cleanup() {
-    mountpoint -q "$ROOT_MNT" 2>/dev/null && umount "$ROOT_MNT" 2>/dev/null || true
-    [[ -n "${LOOP:-}" ]] && losetup -d "$LOOP" 2>/dev/null || true
-}
-trap cleanup EXIT
 sleep 1
 [[ -e "${LOOP}p2" ]] || fail "镜像没有 p2 (rootfs)"
 mount "${LOOP}p2" "$ROOT_MNT" || fail "挂载 rootfs 失败"
