@@ -78,8 +78,10 @@ def verdict(nodes):
             fails.append("/chosen 缺 stdout-path")
         else:
             spt = _txt(sp)
-            if STDOUT_NODE_ADDR.decode() not in spt:
-                fails.append("/chosen/stdout-path 没指向 uart2(0xfeb50000): %s" % spt)
+            # 官方飞牛树（unifreq）的 aliases 有 serial2 = /serial@feb50000，
+            # 板级 DTS 允许写别名形式（lz-d3588 同款）；全路径形式也接受
+            if "feb50000" not in spt and "serial2" not in spt:
+                fails.append("/chosen/stdout-path 没指向 uart2(0xfeb50000 / serial2): %s" % spt)
             elif STDOUT_BAUD.decode() not in spt:
                 fails.append("/chosen/stdout-path 波特率不是 1500000: %s" % spt)
 

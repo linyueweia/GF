@@ -1,15 +1,41 @@
 // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 /*
- * Copyright (c) 2021 Rockchip Electronics Co., Ltd.
+ * DCZTL DC A588 —— 官方飞牛（unifreq/linux-6.18.y）板级设备树
  *
+ * 移植路线（2026-11-30）：
+ *   厂商版 DTS（refs/vendor-baseline/，vendor 6.1 SDK，与魔改飞牛固件配套）
+ *   → 按同厂兄弟板 rk3588-lz-d3588.dts（jjm2473 移植、已上游进 unifreq 树）
+ *     的骨架重写，SoC 级全部取自官方飞牛内核树。
+ *
+ * 加速器口径 = 飞牛内核发行包厂商模块的 of_match（lyw-hk 线取证）：
+ *   include rk3588-vngpu.dtsi（厂商媒体全家桶：mpp_srv/vdpu/rkvdec-v2/rkvenc/
+ *   jpegd/jpege/iep/rga/av1d/rknpu/厂商 GPU + rng + crypto + system_monitor）
+ *   + rk3588-vgnpu-supply.dtsi（rkvenc0/1、gpu、rknpu 供电与开关）
+ *   → GPU = arm,mali-valhall-csf（另有 gpu_panthor 节点）、NPU = rk3588-rknpu。
+ *
+ * 与厂商版的行为差异（有意，每条都有出处）：
+ *   · /chosen 无 bootargs —— root 由引导器现场取（2026-11-30 挂根事故）
+ *   · fiq-debugger 不存在（unifreq 树本就没有）→ uart2 直出 ttyS2
+ *   · 蓝牙关闭（厂商 wireless-bluetooth/bluetooth-platdata 驱动不在本树，
+ *     项目为 NAS/软路由本就不用蓝牙，uart8 让位）
+ *   · IR（pwm11 remotectl）不移植 —— remotectl 是 Android BSP 厂商驱动，
+ *     unifreq 树没有；NAS 不用遥控
+ *   · LCD/MIPI/触摸/摄像头全套厂商件不移植 —— 本板无屏无摄像头
+ *   · vendor 平台件（wlan-platdata/ztl_upan_data/rockchip_suspend）不移植，
+ *     驱动不在本树
  */
- 
+
 /dts-v1/;
-#include "dt-bindings/usb/pd.h"
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/soc/rockchip,vop2.h>
 #include "rk3588.dtsi"
-#include "rk3588-dc-a588.dtsi"
 #include "rk3588-rk806-single.dtsi"
-#include "rk3588-linux.dtsi"
+#include "rk3588-vngpu.dtsi"
+#include "rk3588-vgnpu-supply.dtsi"
 
 / {
 	model = "DCZTL DC A588";
@@ -20,166 +46,184 @@
 		mmc1 = &sdmmc;
 	};
 
-	/* 本仓不再写 bootargs —— 这是 2026-11-30 实机事故的根因，务必保留此注释。
-	 *
-	 * 原厂 Android BSP 在这里硬编码：
-	 *   bootargs = "earlycon=... console=ttyFIQ0 ... root=PARTUUID=614e0000-0000 rw rootwait";
-	 * 其中 root=PARTUUID=614e0000-0000 是 RK SDK 的**占位值**（Android gpt 才有的分区号）。
-	 *
-	 * 后果（实机取证）：U-Boot 的 /chosen fixup 只在节点**没有** bootargs 时才写入
-	 * 环境变量里的 bootargs（否则原样保留），所以 Armbian boot.scr 拼好的
-	 * "root=UUID=<根分区UUID>" 被这行彻底盖掉 → 内核拿占位 PARTUUID 找根 →
-	 * initramfs 报 "ALERT! PARTUUID=614e0000-0000 does not exist. Dropping to a shell!"
-	 * → 系统从未进入 systemd → 网口零流量、192.168.100.1 后台打不开、串口无输出。
-	 *
-	 * 主线做法（rk3588-evb 等全部如此）：/chosen 只留 stdout-path，bootargs 交给
-	 * 引导器按介质现场生成 —— 根分区 UUID 每次构建都会变，绝不能写死在 DTB 里。
-	 */
+	/* 官方飞牛链路（boot.scr → fnEnv/armbianEnv）根分区现场取 UUID，
+	 * DTB 绝不携带 bootargs —— 见 refs/vendor-baseline 头部事故记录 */
 	chosen {
-		/* 必须显式删除：bootargs 不只写在板级 dts，内核公共头 rk3588-linux.dtsi
-		 * （本文件顶部 include）同样带一份，内容更长：
-		 *   "earlycon=… console=ttyFIQ0 … root=PARTUUID=614e0000-0000 rw rootwait
-		 *    rcupdate.rcu_expedited=1 rcu_nocbs=all"
-		 * 只删板级这份、不写 /delete-property/，继承来的会原样留下 ——
-		 * 2026-11-30 run #34 的产物就是这么被门禁拦下的（日志里能看到多出的
-		 * rcupdate/rcu_nocbs 尾巴）。DT 语法里 /delete-property/ 才是"抹掉继承值"，
-		 * 写空字符串没用（那是一个空 bootargs，照样盖掉引导器的 root=）。
-		 */
-		/delete-property/ bootargs;
-		stdout-path = "/serial@feb50000:1500000n8";
+		stdout-path = "serial2:1500000n8";
 	};
 
-	fiq_debugger: fiq-debugger {
-		compatible = "rockchip,fiq-debugger";
-		rockchip,serial-id = <2>;
-		rockchip,wake-irq = <0>;
-		/* If enable uart uses irq instead of fiq */
-		rockchip,irq-mode-enable = <1>;
-		rockchip,baudrate = <1500000>;  /* Only 115200 and 1500000 */
-		interrupts = <GIC_SPI 423 IRQ_TYPE_LEVEL_LOW>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&uart2m0_xfer>;
-		/* 必须关闭：本仓的 console 是框架的 ttyS2（armbianEnv 里 console=both →
-		 * console=ttyS2,1500000 console=tty1）。若 fiq-debugger 使能，内核
-		 * CONFIG_FIQ_DEBUGGER=y 时它会独占 uart2 并注册成 ttyFIQ0，ttyS2 根本
-		 * 不出现 ⇒ console=ttyS2 静默失效 ⇒ 串口在内核接手后一个字都没有
-		 * （2026-11-30 实机现象），任何启动问题都无从定位。
-		 * 下文 &uart2 已单独 okay 并保留原厂 uart2m0 引脚组。 */
-		status = "disabled";
-	};
-
-	/* If hdmirx node is disabled, delete the reserved-memory node here. */
-	reserved-memory {
-		#address-cells = <2>;
-		#size-cells = <2>;
-		ranges;
-
-		/* Reserve 256MB memory for hdmirx-controller@fdee0000 */
-		cma {
-			compatible = "shared-dma-pool";
-			reusable;
-			reg = <0x0 (256 * 0x100000) 0x0 (256 * 0x100000)>;
-			linux,cma-default;
-		};
-	};
-         ztl_upan_data: ztl_upan_data {
-                 compatible = "ztl-upan-data";
-                 status = "okay";
-                 gtp_used = <0>;
-                 gtp_max_x = <0>;
-                 gtp_max_y = <0>;
-                 gtp_x_reverse_enable = <0>;
-                 gtp_y_reverse_enable = <0>;
-                 gtp_swap_x2y = <0>;
-         //      lcd_pwm_pol = <0> ;  // #背光极性
-                 lcd_bl_max_freq = <0> ; //  #背光频率
-                 lcd_bl_delay = <0> ; // #背光延时
-                 sys_speaker_gain  = <0> ;  // #喇叭增益
-                 sys_mic_gain = <0> ; //#Mic增益
-         //      sys_debug_uart = <0> ;  //#调试口配置
-                 sys_codec_output = <0> ;// #声音输出通道选择  耳机，喇叭 hdmi,usb声卡（保留配置
-                 primary_lcd = <0>;//0x1:HDMI 0x2:LVDS 0x4:EDP 0x8:DSI 0x41(65):HDMI+EDP...
-                 extend_lcd = <0>;//0x1:HDMI 0x2:LVDS 0x4:EDP 0x8:DSI 0x41:HDMI+EDP...
-                 hardwardvs = <1>;
-                 disp_fb_width = <0>;
-                 disp_fb_height = <0>;
- 
-                 hdmi_mode = <0>;// /* 4   - 1280x720p@60Hz  */
-                                                         /* 16  - 1920x1080p@60Hz  */
-                 //spk_ctl_gpio = <&gpio3 RK_PC5 GPIO_ACTIVE_HIGH>;
-                 fun_gpios = <&gpio4 RK_PA5 GPIO_ACTIVE_HIGH>;
-	//	 4g_gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_LOW>; 
-        //         io-channels = <&saradc 1>;
-        //         io-channel-names = "hard_id";
-         };
-
-	es8388_sound: es8388-sound {
-		status = "okay";
-		compatible = "rockchip,multicodecs-card";
-		rockchip,card-name = "rockchip-es8388";
-		hp-det-gpio = <&gpio1 RK_PD5 GPIO_ACTIVE_HIGH>;
-		io-channels = <&saradc 3>;
-		io-channel-names = "adc-detect";
+	adc_keys: adc-keys {
+		compatible = "adc-keys";
+		io-channels = <&saradc 1>;
+		io-channel-names = "buttons";
 		keyup-threshold-microvolt = <1800000>;
 		poll-interval = <100>;
-		spk-con-gpio = <&gpio1 RK_PD3 GPIO_ACTIVE_HIGH>;
-		hp-con-gpio = <&gpio1 RK_PD2 GPIO_ACTIVE_HIGH>;
-		rockchip,format = "i2s";
-		rockchip,mclk-fs = <256>;
-		rockchip,cpu = <&i2s0_8ch>;
-		rockchip,codec = <&es8388>;
-		rockchip,audio-routing =
+
+		vol-up-key {
+			label = "volume up";
+			linux,code = <KEY_VOLUMEUP>;
+			press-threshold-microvolt = <17000>;
+		};
+
+		vol-down-key {
+			label = "volume down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			press-threshold-microvolt = <417000>;
+		};
+
+		menu-key {
+			label = "menu";
+			linux,code = <KEY_MENU>;
+			press-threshold-microvolt = <890000>;
+		};
+
+		back-key {
+			label = "back";
+			linux,code = <KEY_BACK>;
+			press-threshold-microvolt = <1235000>;
+		};
+	};
+
+	/* 板载 es8388（i2c7@11，i2s0 主控）；es8328 主线驱动匹配 everest,es8328。
+	 * 厂商版是 rockchip,multicodecs-card（厂商声卡驱动，本树没有）
+	 * → 按主线 simple-audio-card 重写；spk-con/hp-con 两根功放使能脚
+	 *   属厂商绑定，主线 simple-card 不支持，喇叭通道常开（NAS 外接
+	 *   HDMI/USB 音频为主，模拟口可接受）。 */
+	analog_sound: analog-sound {
+		compatible = "simple-audio-card";
+		pinctrl-names = "default";
+		pinctrl-0 = <&hp_det>;
+		simple-audio-card,name = "rockchip,es8388";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&masterdai>;
+		simple-audio-card,frame-master = <&masterdai>;
+		simple-audio-card,hp-det-gpios = <&gpio1 RK_PD5 GPIO_ACTIVE_HIGH>;
+		simple-audio-card,mclk-fs = <256>;
+		status = "okay";
+		simple-audio-card,routing =
 			"Headphone", "LOUT1",
 			"Headphone", "ROUT1",
 			"Speaker", "LOUT2",
 			"Speaker", "ROUT2",
-			"Headphone", "Headphone Power",
-			"Headphone", "Headphone Power",
-			"Speaker", "Speaker Power",
-			"Speaker", "Speaker Power",
 			"LINPUT1", "Main Mic",
 			"LINPUT2", "Main Mic",
 			"RINPUT1", "Headset Mic",
 			"RINPUT2", "Headset Mic";
-		pinctrl-names = "default";
-		pinctrl-0 = <&hp_det>;
-		play-pause-key {
-			label = "playpause";
-			linux,code = <KEY_PLAYPAUSE>;
-			press-threshold-microvolt = <2000>;
-		};
-	};
-
-	hdmiin_dc: hdmiin-dc {
-		compatible = "rockchip,dummy-codec";
-		#sound-dai-cells = <0>;
-	};
-
-	hdmiin-sound {
-		compatible = "simple-audio-card";
-		simple-audio-card,format = "i2s";
-		simple-audio-card,name = "rockchip,hdmiin";
-		simple-audio-card,bitclock-master = <&dailink0_master>;
-		simple-audio-card,frame-master = <&dailink0_master>;
-		status = "okay";
+		simple-audio-card,widgets =
+			"Microphone", "Main Mic",
+			"Microphone", "Headset Mic",
+			"Headphone", "Headphone",
+			"Speaker", "Speaker";
 		simple-audio-card,cpu {
-			sound-dai = <&i2s7_8ch>;
+			sound-dai = <&i2s0_8ch>;
 		};
-		dailink0_master: simple-audio-card,codec {
-			sound-dai = <&hdmiin_dc>;
+		masterdai: simple-audio-card,codec {
+			sound-dai = <&es8388>;
+			system-clock-frequency = <12288000>;
 		};
 	};
-/*
-	pcie20_avdd0v85: pcie20-avdd0v85 {
+
+	hdmi0-con {
+		compatible = "hdmi-connector";
+		type = "a";
+
+		port {
+			hdmi0_con_in: endpoint {
+				remote-endpoint = <&hdmi0_out_con>;
+			};
+		};
+	};
+
+	hdmi1-con {
+		compatible = "hdmi-connector";
+		type = "a";
+
+		port {
+			hdmi1_con_in: endpoint {
+				remote-endpoint = <&hdmi1_out_con>;
+			};
+		};
+	};
+
+	leds: leds {
+		compatible = "gpio-leds";
+		work_led: work {
+			gpios = <&gpio3 RK_PB7 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "heartbeat";
+		};
+	};
+
+	vcc12v_dcin: vcc12v-dcin {
 		compatible = "regulator-fixed";
-		regulator-name = "pcie20_avdd0v85";
+		regulator-name = "vcc12v_dcin";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <12000000>;
+		regulator-max-microvolt = <12000000>;
+	};
+
+	vcc5v0_sys: vcc5v0-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc12v_dcin>;
+	};
+
+	vcc5v0_usbdcin: vcc5v0-usbdcin {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_usbdcin";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc12v_dcin>;
+	};
+
+	vcc5v0_usb: vcc5v0-usb {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_usb";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		vin-supply = <&vcc5v0_usbdcin>;
+	};
+
+	vcc5v0_host: vcc5v0-host {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_host";
 		regulator-boot-on;
 		regulator-always-on;
-		regulator-min-microvolt = <850000>;
-		regulator-max-microvolt = <850000>;
-		vin-supply = <&avdd_0v85_s0>;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		enable-active-high;
+		gpio = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
+		vin-supply = <&vcc5v0_usb>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vcc5v0_host_en>;
 	};
-*/
+
+	vcc_3v3_sd_s0: vcc-3v3-sd-s0 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_3v3_sd_s0";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vcc_3v3_s3>;
+	};
+
+	vcc_1v1_nldo_s3: vcc-1v1-nldo-s3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_1v1_nldo_s3";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		vin-supply = <&vcc5v0_sys>;
+	};
+
 	pcie20_avdd1v8: pcie20-avdd1v8 {
 		compatible = "regulator-fixed";
 		regulator-name = "pcie20_avdd1v8";
@@ -210,187 +254,66 @@
 		vin-supply = <&avcc_1v8_s0>;
 	};
 
-	rk_headset: rk-headset {
-		status = "disabled";
-		compatible = "rockchip_headset";
-		headset_gpio = <&gpio1 RK_PD5 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&hp_det>;
-		io-channels = <&saradc 3>;
-	};
-
+	/* 4G mini-PCIe 供电（l2 走 lane，本板 4G 可选件） */
 	vcc_3v8_4g: vcc-3v8-4g {
-    		compatible = "regulator-fixed";
-    		regulator-name = "vcc-3v8-4g";
-    		regulator-min-microvolt = <3800000>;
-    		regulator-max-microvolt = <3800000>;
-    		regulator-boot-on;
-    		regulator-always-on;
-    		gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_HIGH>;
-    		startup-delay-us = <150000>; 
-    		enable-active-high;
-    		pinctrl-names = "default";
-    		pinctrl-0 = <&vcc_4g_en>;
-    		regulator-enable-ramp-delay = <500>;
-    		regulator-ramp-delay = <10000>;  
-	};
-
-        vcc_1v1_nldo_s3: vcc-1v1-nldo-s3 {
-                compatible = "regulator-fixed";
-                regulator-name = "vcc_1v1_nldo_s3";
-                regulator-always-on;
-                regulator-boot-on;
-                regulator-min-microvolt = <1100000>;
-                regulator-max-microvolt = <1100000>;
-                vin-supply = <&vcc5v0_sys>;
-        };
-
-	vcc3v3_lcd_n: vcc3v3-lcd0-n {
 		compatible = "regulator-fixed";
-		regulator-name = "vcc3v3_lcd0_n";
-		regulator-boot-on;
-		enable-active-high;
-		gpio = <&gpio1 RK_PC4 GPIO_ACTIVE_HIGH>;
-		vin-supply = <&vcc_1v8_s0>;
-	};
-/*
-	vcc3v3_pcie30: vcc3v3-pcie30 {
-		compatible = "regulator-fixed";
-		regulator-name = "vcc3v3_pcie30";
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-		enable-active-high;
-		gpios = <&gpio3 RK_PC3 GPIO_ACTIVE_HIGH>;
-		startup-delay-us = <5000>;
-		vin-supply = <&vcc12v_dcin>;
-	};
-*/
-
-	vcc5v0_host: vcc5v0-host {
-		compatible = "regulator-fixed";
-		regulator-name = "vcc5v0_host";
+		regulator-name = "vcc-3v8-4g";
+		regulator-min-microvolt = <3800000>;
+		regulator-max-microvolt = <3800000>;
 		regulator-boot-on;
 		regulator-always-on;
-		regulator-min-microvolt = <5000000>;
-		regulator-max-microvolt = <5000000>;
+		gpio = <&gpio3 RK_PB4 GPIO_ACTIVE_HIGH>;
+		startup-delay-us = <150000>;
 		enable-active-high;
-		gpio = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
-		vin-supply = <&vcc5v0_usb>;
 		pinctrl-names = "default";
-		pinctrl-0 = <&vcc5v0_host_en>;
-	};
-
-	vcc_mipicsi0: vcc-mipicsi0-regulator {
-		compatible = "regulator-fixed";
-		gpio = <&gpio1 RK_PB1 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&mipicsi0_pwr>;
-		regulator-name = "vcc_mipicsi0";
-		enable-active-high;
-	};
-
-	vcc_mipicsi1: vcc-mipicsi1-regulator {
-		compatible = "regulator-fixed";
-		gpio = <&gpio1 RK_PB2 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&mipicsi1_pwr>;
-		regulator-name = "vcc_mipicsi1";
-		enable-active-high;
-	};
-
-	vcc_mipidcphy0: vcc-mipidcphy0-regulator {
-		compatible = "regulator-fixed";
-		gpio = <&gpio2 RK_PC4 GPIO_ACTIVE_HIGH>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&mipidcphy0_pwr>;
-		regulator-name = "vcc_mipidcphy0";
-		enable-active-high;
-	};
-
-	wireless_bluetooth: wireless-bluetooth {
-		compatible = "bluetooth-platdata";
-		clocks = <&hym8563>;
-		clock-names = "ext_clock";
-		uart_rts_gpios = <&gpio3 RK_PA4 GPIO_ACTIVE_LOW>;
-		pinctrl-names = "default", "rts_gpio";
-		pinctrl-0 = <&uart8m1_rtsn>, <&bt_reset_gpio>, <&bt_wake_gpio>, <&bt_irq_gpio>;
-		pinctrl-1 = <&uart8_gpios>;
-		BT,reset_gpio    = <&gpio0 RK_PC6 GPIO_ACTIVE_HIGH>;//BT_REG_ON
-		BT,wake_gpio     = <&gpio0 RK_PC5 GPIO_ACTIVE_HIGH>;//HOST_WAKE_BT
-		BT,wake_host_irq = <&gpio0 RK_PA0 GPIO_ACTIVE_HIGH>;//BT_WAKE_HOST
-		status = "okay";
-	};
-
-	wireless_wlan: wireless-wlan {
-		compatible = "wlan-platdata";
-		wifi_chip_type = "ap6275p";
-		pinctrl-names = "default";
-		pinctrl-0 = <&wifi_host_wake_irq>, <&wifi_poweren_gpio>;
-		WIFI,host_wake_irq = <&gpio0 RK_PB2 GPIO_ACTIVE_HIGH>;
-		WIFI,poweren_gpio = <&gpio0 RK_PC4 GPIO_ACTIVE_HIGH>;
-		status = "okay";
+		pinctrl-0 = <&vcc_4g_en>;
+		regulator-enable-ramp-delay = <500>;
+		regulator-ramp-delay = <10000>;
 	};
 };
 
-&i2c5{
-	status = "disabled";
-
-	gt911:ts@14 {
-		compatible = "goodix,gt9xx";
-		reg = <0x14>;
-		touch-gpio = <&gpio3 RK_PC3 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpio = <&gpio3 RK_PB7 GPIO_ACTIVE_LOW>;
-		tp-size = <911>;
-		flip-x = <0>;
-		flip-y = <0>;
-		swap-xy = <0>;
-		//  max-x = <1024>;
-		//  max-y = <600>;
-		status = "disabled";
-		pinctrl-names = "default";
-		pinctrl-0 = <&touch_gpio>;
-		
-	};
-};
-
-&i2c6 {
-        status = "okay";
-};
-
-&backlight {
-	pwms = <&pwm14 0 25000 0>;
+&av1d_mmu {
 	status = "okay";
 };
 
-&combphy0_ps {
-	status = "okay";
+&cpu_l0 {
+	cpu-supply = <&vdd_cpu_lit_s0>;
 };
 
-&combphy1_ps {
-	status = "okay";
+&cpu_l1 {
+	cpu-supply = <&vdd_cpu_lit_s0>;
 };
 
-&combphy2_psu {
-	status = "okay";
+&cpu_l2 {
+	cpu-supply = <&vdd_cpu_lit_s0>;
 };
 
-&dp0 {
-	status = "okay";
+&cpu_l3 {
+	cpu-supply = <&vdd_cpu_lit_s0>;
 };
 
-&dp0_in_vp2 {
-	status = "okay";
+&cpu_b0 {
+	cpu-supply = <&vdd_cpu_big0_s0>;
 };
 
-&dp1 {
-	pinctrl-names = "default";
-	pinctrl-0 = <&dp1_hpd>;
-	hpd-gpios = <&gpio3 RK_PA1 GPIO_ACTIVE_HIGH>;
-	status = "okay";
+&cpu_b1 {
+	cpu-supply = <&vdd_cpu_big0_s0>;
 };
 
-&dp1_in_vp2 {
-	status = "okay";
+&cpu_b2 {
+	cpu-supply = <&vdd_cpu_big1_s0>;
+};
+
+&cpu_b3 {
+	cpu-supply = <&vdd_cpu_big1_s0>;
+};
+
+&pd_gpu {
+	domain-supply = <&vdd_gpu_s0>;
+};
+
+&pd_npu {
+	domain-supply = <&vdd_npu_s0>;
 };
 
 &gmac0 {
@@ -411,29 +334,40 @@
 		     &gmac0_rgmii_bus>;
 
 	tx_delay = <0x43>;
-	/* rx_delay = <0x3f>; */
 
 	phy-handle = <&rgmii_phy>;
 	status = "okay";
 };
-#if 1
+
+&mdio0 {
+	rgmii_phy: phy@1 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0x1>;
+		/* RTL8211F + stmmac 的 1000BASE-T EEE 静默丢包
+		 * （同 PHY 同内核 H88K 实机踩过），只关 1000T 的 EEE */
+		eee-broken-1000t;
+	};
+};
+
 &hdmi0 {
 	enable-gpios = <&gpio4 RK_PB1 GPIO_ACTIVE_HIGH>;
 	status = "okay";
 };
 
-&route_hdmi0 {
-	status = "disabled";
-	logo,kernel = "logo.bmp";
-	connect = <&vp0_out_hdmi0>;
-};
-
-&hdmi0_in_vp0 {
-	status = "okay";
-};
-
 &hdmi0_sound {
 	status = "okay";
+};
+
+&hdmi0_in {
+	hdmi0_in_vp0: endpoint {
+		remote-endpoint = <&vp0_out_hdmi0>;
+	};
+};
+
+&hdmi0_out {
+	hdmi0_out_con: endpoint {
+		remote-endpoint = <&hdmi0_con_in>;
+	};
 };
 
 &hdmi1 {
@@ -441,134 +375,101 @@
 	status = "okay";
 };
 
-&route_hdmi1 {
-	status = "disabled";
-	logo,kernel = "logo.bmp";
-	connect = <&vp1_out_hdmi1>;
-};
-
-&hdmi1_in_vp1 {
-	status = "okay";
-};
-
 &hdmi1_sound {
 	status = "okay";
 };
 
-#else
-&hdmi0 {
-	split-mode;
-        enable-gpios = <&gpio4 RK_PB1 GPIO_ACTIVE_HIGH>;
-        status = "okay";
+&hdmi1_in {
+	hdmi1_in_vp1: endpoint {
+		remote-endpoint = <&vp1_out_hdmi1>;
+	};
 };
 
-&hdmi0_in_vp0 {
-        status = "okay";
+&hdmi1_out {
+	hdmi1_out_con: endpoint {
+		remote-endpoint = <&hdmi1_con_in>;
+	};
 };
 
-&hdmi0_sound {
-        status = "okay";
-};
-
-&hdmi1 {
-        enable-gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_HIGH>;
-        status = "okay";
-};
-
-&hdmi1_in_vp0 {
-        status = "okay";
-};
-
-&hdmi1_in_vp1 {
-        status = "disabled";
-};
-
-&hdmi1_sound {
-        status = "okay";
-};
-
-#endif
-
-/* Should work with at least 128MB cma reserved above. */
-&hdmirx_ctrler {
+/* HDMI IN（hdmirx）：厂商标签 hdmirx_ctrler → 本树 hdmi_receiver */
+&hdmi_receiver_cma {
 	status = "okay";
+};
 
-	/* Effective level used to trigger HPD: 0-low, 1-high */
+&hdmi_receiver {
+	status = "okay";
 	hpd-trigger-level = <1>;
 	hdmirx-det-gpios = <&gpio2 13 GPIO_ACTIVE_LOW>;
 };
 
-&hdptxphy_hdmi0 {
+&hdptxphy0 {
 	status = "okay";
 };
 
-&hdptxphy_hdmi1 {
+&hdptxphy1 {
 	status = "okay";
 };
 
 &i2c0 {
-        status = "okay";
-        pinctrl-names = "default";
-        pinctrl-0 = <&i2c0m2_xfer>;
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c0m2_xfer>;
 
-        vdd_cpu_big0_s0: vdd_cpu_big0_mem_s0: rk8602@42 {
-                compatible = "rockchip,rk8602";
-                reg = <0x42>;
-                vin-supply = <&vcc5v0_sys>;
-                regulator-compatible = "rk860x-reg";
-                regulator-name = "vdd_cpu_big0_s0";
-                regulator-min-microvolt = <550000>;
-                regulator-max-microvolt = <1050000>;
-                regulator-ramp-delay = <2300>;
-                rockchip,suspend-voltage-selector = <1>;
-                regulator-boot-on;
-                regulator-always-on;
-                regulator-state-mem {
-                        regulator-off-in-suspend;
-                };
-        };
+	vdd_cpu_big0_s0: regulator@42 {
+		compatible = "rockchip,rk8602";
+		reg = <0x42>;
+		fcs,suspend-voltage-selector = <1>;
+		regulator-name = "vdd_cpu_big0_s0";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <550000>;
+		regulator-max-microvolt = <1050000>;
+		regulator-ramp-delay = <2300>;
+		vin-supply = <&vcc5v0_sys>;
 
-        vdd_cpu_big1_s0: vdd_cpu_big1_mem_s0: rk8603@43 {
-                compatible = "rockchip,rk8603";
-                reg = <0x43>;
-                vin-supply = <&vcc5v0_sys>;
-                regulator-compatible = "rk860x-reg";
-                regulator-name = "vdd_cpu_big1_s0";
-                regulator-min-microvolt = <550000>;
-                regulator-max-microvolt = <1050000>;
-                regulator-ramp-delay = <2300>;
-                rockchip,suspend-voltage-selector = <1>;
-                regulator-boot-on;
-                regulator-always-on;
-                regulator-state-mem {
-                        regulator-off-in-suspend;
-                };
-        };
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
+
+	vdd_cpu_big1_s0: regulator@43 {
+		compatible = "rockchip,rk8603", "rockchip,rk8602";
+		reg = <0x43>;
+		fcs,suspend-voltage-selector = <1>;
+		regulator-name = "vdd_cpu_big1_s0";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <550000>;
+		regulator-max-microvolt = <1050000>;
+		regulator-ramp-delay = <2300>;
+		vin-supply = <&vcc5v0_sys>;
+
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
 };
 
 &i2c1 {
-        status = "okay";
-		pinctrl-0 = <&i2c1m2_xfer>;
-		// gt1x: gt1x@14 {
-		// 	status = "disabled";
-		// };
+	status = "okay";
+	pinctrl-0 = <&i2c1m2_xfer>;
 
-        vdd_npu_s0: vdd_npu_mem_s0: rk8602@42 {
-                compatible = "rockchip,rk8602";
-                reg = <0x42>;
-                vin-supply = <&vcc5v0_sys>;
-                regulator-compatible = "rk860x-reg";
-                regulator-name = "vdd_npu_s0";
-                regulator-min-microvolt = <550000>;
-                regulator-max-microvolt = <950000>;
-                regulator-ramp-delay = <2300>;
-                rockchip,suspend-voltage-selector = <1>;
-                regulator-boot-on;
-                regulator-always-on;
-                regulator-state-mem {
-                        regulator-off-in-suspend;
-                };
-        };
+	vdd_npu_s0: regulator@42 {
+		compatible = "rockchip,rk8602";
+		reg = <0x42>;
+		fcs,suspend-voltage-selector = <1>;
+		regulator-name = "vdd_npu_s0";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <550000>;
+		regulator-max-microvolt = <950000>;
+		regulator-ramp-delay = <2300>;
+		vin-supply = <&vcc5v0_sys>;
+
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
 };
 
 &i2c6 {
@@ -588,21 +489,32 @@
 	};
 };
 
-
 &i2c7 {
 	status = "okay";
-	es8388: es8388@11 {
-		status = "okay";
-		#sound-dai-cells = <0>;
-		compatible = "everest,es8388", "everest,es8323";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c7m0_xfer>;
+
+	es8388: audio-codec@11 {
+		compatible = "everest,es8388", "everest,es8328";
 		reg = <0x11>;
-		clocks = <&cru I2S0_8CH_MCLKOUT>;
-		clock-names = "mclk";
 		assigned-clocks = <&cru I2S0_8CH_MCLKOUT>;
 		assigned-clock-rates = <12288000>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&i2s0_mclk>;
+		clocks = <&cru I2S0_8CH_MCLKOUT>;
+		clock-names = "mclk";
+		#sound-dai-cells = <0>;
+		AVDD-supply = <&avcc_3v3_s0>;
+		DVDD-supply = <&vcc_1v8_s0>;
+		HPVDD-supply = <&avcc_3v3_s0>;
+		PVDD-supply = <&avcc_3v3_s0>;
 	};
+};
+
+&i2s0_8ch {
+	status = "okay";
+	pinctrl-0 = <&i2s0_lrck
+		     &i2s0_sclk
+		     &i2s0_sdi0
+		     &i2s0_sdo0>;
 };
 
 &i2s5_8ch {
@@ -617,63 +529,19 @@
 	status = "okay";
 };
 
-&mdio0 {
-	rgmii_phy: phy@1 {
-		compatible = "ethernet-phy-ieee802.3-c22";
-		reg = <0x1>;
-	};
-};
-
-
-&pcie2x1l0 {
-	reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
-	rockchip,skip-scan-in-resume;
+&combphy0_ps {
 	status = "okay";
 };
 
-&pcie2x1l1 {
-	reset-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_HIGH>;
-	pinctrl-names = "default";
-	pinctrl-0 = <&rtl8111_isolate>;
-	status = "okay";
-};
-#if 0
-&pcie30phy {
-	rockchip,pcie30-phymode = <PHY_MODE_PCIE_AGGREGATION>;
+&combphy1_ps {
 	status = "okay";
 };
 
-&pcie3x4 {
-	reset-gpios = <&gpio4 RK_PB6 GPIO_ACTIVE_HIGH>;
-//	vpcie3v3-supply = <&vcc3v3_pcie30>;
+&combphy2_psu {
 	status = "okay";
 };
-#endif
+
 &pinctrl {
-	cam {
-		mipicsi0_pwr: mipicsi0-pwr {
-			rockchip,pins =
-				/* camera power en */
-				<1 RK_PB1 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-		mipicsi1_pwr: mipicsi1-pwr {
-			rockchip,pins =
-				/* camera power en */
-				<1 RK_PB2 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-		mipidcphy0_pwr: mipidcphy0-pwr {
-			rockchip,pins =
-				/* camera power en */
-				<2 RK_PC4 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
-
-	dp {
-		dp1_hpd: dp1-hpd {
-			rockchip,pins = <3 RK_PA1 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
-
 	headphone {
 		hp_det: hp-det {
 			rockchip,pins = <1 RK_PD5 RK_FUNC_GPIO &pcfg_pull_none>;
@@ -686,31 +554,11 @@
 		};
 	};
 
-	lcd {
-		lcd_rst_gpio: lcd-rst-gpio {
-			rockchip,pins = <2 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
-
 	rtl8111 {
 		rtl8111_isolate: rtl8111-isolate {
 			rockchip,pins = <1 RK_PA4 RK_FUNC_GPIO &pcfg_pull_up>;
 		};
 	};
-
-	touch {
-		touch_gpio: touch-gpio {
-			rockchip,pins =
-				<3 RK_PC3 RK_FUNC_GPIO &pcfg_pull_up>,
-				<3 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-	};
-
-    	4g {
-        	vcc_4g_en: vcc-4g-en {
-            		rockchip,pins = <3 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>;
-        	};
-    	};
 
 	usb {
 		vcc5v0_host_en: vcc5v0-host-en {
@@ -718,154 +566,96 @@
 		};
 	};
 
-	wireless-bluetooth {
-		uart8_gpios: uart8-gpios {
-			rockchip,pins = <3 RK_PA4 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-
-		bt_reset_gpio: bt-reset-gpio {
-			rockchip,pins = <0 RK_PC6 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-
-		bt_wake_gpio: bt-wake-gpio {
-			rockchip,pins = <0 RK_PC5 RK_FUNC_GPIO &pcfg_pull_none>;
-		};
-
-		bt_irq_gpio: bt-irq-gpio {
-			rockchip,pins = <0 RK_PA0 RK_FUNC_GPIO &pcfg_pull_down>;
+	4g {
+		vcc_4g_en: vcc-4g-en {
+			rockchip,pins = <3 RK_PB4 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
 	};
+};
 
-	wireless-wlan {
-		wifi_host_wake_irq: wifi-host-wake-irq {
-			rockchip,pins = <0 RK_PB2 RK_FUNC_GPIO &pcfg_pull_down>;
-		};
+&pcie2x1l0 {
+	/* AP6275P WiFi（P = PCIe）：PERST# = GPIO1_B4；skip-scan-in-resume
+	 * 为 AP6275P 恢复扫描专用属性（出厂即有，实机 WiFi 正常） */
+	reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
+	rockchip,skip-scan-in-resume;
+	status = "okay";
+};
 
-		wifi_poweren_gpio: wifi-poweren-gpio {
-			rockchip,pins = <0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_up>;
-		};
-	};
+&pcie2x1l1 {
+	/* RTL8111 有线网卡（板载第二网口形态，规格书 ETH 口） */
+	reset-gpios = <&gpio4 RK_PA2 GPIO_ACTIVE_HIGH>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&rtl8111_isolate>;
+	status = "okay";
 };
 
 &pwm14 {
 	status = "okay";
 };
 
-&pwm11 {
-	status = "okay";
-	pinctrl-0 = <&pwm11m3_pins>;
-        compatible = "rockchip,remotectl-pwm";
-        remote_pwm_id = <11>;
-        handle_cpu_id = <1>;
-        remote_support_psci = <0>;
-        pinctrl-names = "default";
-        ir_key1 {
-                rockchip,usercode = <0xff00>;
-                rockchip,key_table =
-                // <0xa4 28>,// enter
-				<0xa4 232>,// enter
-                <0xac 158>,
-                <0xb2 103>,
-                <0xa5 108>,
-                <0xa8 105>,
-                <0xa0 106>,
-                <0xad 172>,
-                <0xa3 115>,
-                <0xab 114>,
-                <0xb7 217>,
-                <0xf0 116>,
-                <0xa7 113>,
-                <0xef 139>,
-                <0xf5 0x192>,
-                <0xa1 140>,//mouse button Generic.kl calculate -> android button 210
-                <0xe8 2>,
-                <0xe4 3>,
-                <0xe0 4>,
-                <0xe9 5>,
-                <0xe5 6>,
-                <0xe1 7>,
-                <0xea 8>,
-                <0xe6 9>,
-                <0xe2 10>,
-                <0xe7 11>,
-                <0xeb 52>,
-                <0xaf 68>,
-                <0xec 87>,
-                <0xf0 88>,
-                <0xa9 15>,
-                <0xa8 66>,
-           //     <0xe3 111>,
-                <0xa6 164>,
-                <0xaa 207>,
-             <0xee 242>,
-                <0xed 241>,
-    <0xa9 15>,
-    <0xe3 14>;
-
-        };
-
-};
-
-&rockchip_suspend {
-	compatible = "rockchip,pm-rk3588";
-	status = "okay";
-	rockchip,sleep-debug-en = <1>;
-	rockchip,sleep-mode-config = <
-		(0
-		| RKPM_SLP_ARMOFF_DDRPD
-		)
-	>;
-	rockchip,wakeup-config = <
-		(0
-		| RKPM_GPIO_WKUP_EN
-		| RKPM_USB_WKUP_EN
-		)
-	>;
-};
-
-&avdd_0v75_s0 {
-	regulator-state-mem {
-		regulator-on-in-suspend;
-		regulator-suspend-microvolt = <837500>;
-	};
-};
-
-&avcc_1v8_s0 {
-	regulator-state-mem {
-		regulator-on-in-suspend;
-		regulator-suspend-microvolt = <1800000>;
-	};
-};
-
-&vcc_1v8_s0 {
-	regulator-state-mem {
-		regulator-on-in-suspend;
-		regulator-suspend-microvolt = <1800000>;
-	};
-};
-
-&vcc_3v3_s0 {
-	regulator-state-mem {
-		regulator-on-in-suspend;
-		regulator-suspend-microvolt = <3300000>;
-	};
-};
-
-&vdd_log_s0 {
-	regulator-state-mem {
-		regulator-on-in-suspend;
-		regulator-suspend-microvolt = <750000>;
-	};
-};
-
-&vdd_ddr_pll_s0 {
-	regulator-state-mem {
-		regulator-on-in-suspend;
-		regulator-suspend-microvolt = <850000>;
-	};
-};
-
 &rng {
+	status = "okay";
+};
+
+&rknn_core_0 {
+	npu-supply = <&vdd_npu_s0>;
+	sram-supply = <&vdd_npu_s0>;
+	status = "okay";
+};
+
+&rknn_core_1 {
+	npu-supply = <&vdd_npu_s0>;
+	sram-supply = <&vdd_npu_s0>;
+	status = "okay";
+};
+
+&rknn_core_2 {
+	npu-supply = <&vdd_npu_s0>;
+	sram-supply = <&vdd_npu_s0>;
+	status = "okay";
+};
+
+&rknn_mmu_0 {
+	status = "okay";
+};
+
+&rknn_mmu_1 {
+	status = "okay";
+};
+
+&rknn_mmu_2 {
+	status = "okay";
+};
+
+&saradc {
+	status = "okay";
+	vref-supply = <&vcc_1v8_s0>;
+};
+
+&sdhci {
+	bus-width = <8>;
+	no-sdio;
+	no-sd;
+	non-removable;
+	max-frequency = <200000000>;
+	mmc-hs400-1_8v;
+	mmc-hs400-enhanced-strobe;
+	status = "okay";
+};
+
+&sdmmc {
+	max-frequency = <150000000>;
+	no-sdio;
+	no-mmc;
+	bus-width = <4>;
+	cap-mmc-highspeed;
+	cap-sd-highspeed;
+	disable-wp;
+	sd-uhs-sdr104;
+	vmmc-supply = <&vcc_3v3_sd_s0>;
+	vqmmc-supply = <&vccio_sd_s0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc_bus4 &sdmmc_clk &sdmmc_cmd &sdmmc_det>;
 	status = "okay";
 };
 
@@ -873,119 +663,149 @@
 	status = "okay";
 };
 
+&tsadc {
+	status = "okay";
+};
+
+&u2phy0 {
+	status = "okay";
+};
+
+&u2phy1 {
+	status = "okay";
+};
+
+&u2phy2 {
+	status = "okay";
+};
+
+&u2phy3 {
+	status = "okay";
+};
+
 &u2phy0_otg {
+	status = "okay";
 	phy-supply = <&vcc5v0_host>;
 };
 
 &u2phy1_otg {
+	status = "okay";
 	phy-supply = <&vcc5v0_host>;
 };
 
 &u2phy2_host {
+	status = "okay";
 	phy-supply = <&vcc5v0_host>;
 };
 
 &u2phy3_host {
+	status = "okay";
 	phy-supply = <&vcc5v0_host>;
 };
 
-&can0{
-	status = "okay";
-};
-
 &uart0 {
-        status = "okay";
-        pinctrl-names = "default";
-        pinctrl-0 = <&uart0m2_xfer>;
-};
-
-&uart3 {
-        status = "okay";
-        pinctrl-names = "default";
-        pinctrl-0 = <&uart3m1_xfer>;
-};
-
-&uart7 {
-        status = "okay";
-        pinctrl-names = "default";
-        pinctrl-0 = <&uart7m1_xfer>;
-};
-
-&uart8 {
 	status = "okay";
 	pinctrl-names = "default";
-	pinctrl-0 = <&uart8m1_xfer &uart8m1_ctsn>;
+	pinctrl-0 = <&uart0m2_xfer>;
 };
 
-/* ══════════════════════════════════════════════════════════════════════
- * 本仓增强段
- *
- * 基线：yifengyou/dc-a588-kernel-6.1.115 @ 6990a20（2025-07-08）
- *       arch/arm64/boot/dts/rockchip/rk3588-dc-a588.dts
- *       提交说明原文：「add dc-a588 dts suport. dts from qq group.」
- * 规则：上面原厂行一行不改；这里只补「缺了功能就不可用」的，且每条
- *       必须写清 原厂状态 / 补的依据 / 失效后果 三件事。
- *       凡是原厂已有的一律不在这里重写——重写＝多一个可能冲突的覆盖点。
- * ══════════════════════════════════════════════════════════════════════ */
-
-/* ① 串口控制台
- * 原厂状态：调试口由文件开头的 fiq_debugger 接管，pinctrl = uart2m0_xfer。
- * 本仓：镜像走框架 serial console（systemd getty on ttyS2），fiq-debugger
- *       不参与 ⇒ 必须让 &uart2 自身 okay，否则 /dev/ttyS2 不出现。
- * 引脚组保持原厂 m0，不换 m1：换组会让控制台跑到另一对脚上，实机表现为
- *       「上电无任何输出」，而这时没有任何远程手段能救回来。
- * 失效后果：无控制台 ⇒ 任何启动问题都无法定位。 */
+/* 调试口：官方飞牛链路 console=ttyS2,1500000（无 fiq-debugger 抢占） */
 &uart2 {
 	status = "okay";
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart2m0_xfer>;
 };
 
-/* ② 撤回 SDIO WiFi 增强（原 ②，2026-11-30 撤回）
- * 原判断（错）：把 wifi_chip_type="ap6275p" 里的 P 当成系列名，按 SDIO 处理；
- *   理由只是 /pinctrl/sdio/sdiom1-pins 出厂在树里。SoC 的 pinctrl dtsi 是全量
- *   编入的，树里有这个组不等于硬件走了这组脚 —— 这条证据本身不成立。
- * 撤回依据（三条，互相独立）：
- *   ① 型号即接口：AP6275P 的 P = PCIe，同系列 AP6275S 才是 SDIO 3.0；
- *      官方固件名也分成 brcmfmac43752-pcie.bin / -sdio.bin 两套。
- *   ② 出厂 &pcie2x1l0(fe170000) 本就 status="okay"，带 reset-gpios GPIO1_PB4
- *      与 rockchip,skip-scan-in-resume（WiFi PCIe 专用属性）；三个 2x1 控制器
- *      正好是 l0=WiFi(okay) / l1=RTL8111(okay) / l2=mini-PCIe 4G lane(disabled)。
- *   ③ 反证最硬：蓝牙 uart8_m1 占 GPIO3_A2/A3/A4/A5 四根，而 SDIO m1 要
- *      A0~A5 六根 —— 同一块 PCB 不可能把 A2~A5 同时接给 BT UART 和 SDIO。
- *      厂商把 uart8 设 okay 并启用流控，说明 A2~A5 就是 BT；WiFi 只能是 PCIe。
- * 撤回后果：WiFi 走 PCIe，不受影响；A0~A5 全部还给 GPIO（IO1=GPIO3_A0 恢复可用），
- *   也不再与蓝牙的 UART 脚互抢。若实机 lspci 无 43752 且 wlan0 不出现，
- *   才回头按 SDIO 重试 —— 那时必须同时关掉蓝牙，两者抢同一组脚。 */
-
-/* ③ 关闭板载蓝牙
- * 原厂状态：&uart8 status="okay"（pinctrl = uart8m1_xfer + uart8m1_ctsn），
- *           /wireless-bluetooth status="okay"（pinctrl-0 另加 uart8m1_rtsn）。
- * 依据：本项目是软路由 + NAS，不用蓝牙。留着这两个节点就要常驻占
- *       GPIO3_A2/A3/A4/A5（UART 四线）+ GPIO0_C6(BT_REG_ON)
- *       + GPIO0_C5(HOST_WAKE_BT) + GPIO0_A0(BT_WAKE_HOST)，
- *       还要多加载一个 bluetooth-platdata 驱动；规格书对外串口只有
- *       ttyS0/S2/S3/S7，uart8(ttyS8) 本来就不对外。
- * 失效后果：无蓝牙（本就不需要）；WiFi 走 PCIe，与 uart8 无关，不受影响。
- * 硬件侧可选：BT_REG_ON 不再被驱动拉高，模组 BT 核默认不启动；要彻底断电
- *       在模组侧给 BT_REG_ON 加 10k 下拉即可，不必再动 DTS。 */
-&uart8 {
-	status = "disabled";
+&uart3 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart3m1_xfer>;
 };
 
-&wireless_bluetooth {
-	status = "disabled";
+&uart7 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart7m1_xfer>;
 };
 
-/* ④ 千兆口 1000BASE-T EEE
- * 原厂状态：无此属性。
- * 补的依据：RTL8211F + stmmac 组合的固有缺陷 ——
- *   phy_init_eee(phy, !rx_clk_runs_in_lpi) 里 rx_clk_runs_in_lpi 在 dwmac-rk.c
- *   无任何赋值入口、DT 也无同名属性 ⇒ 恒为 0 ⇒ clk_stop_enable=1 ⇒ PHY 在 LPI
- *   期间停掉 xMII RX 时钟，来包时唤醒竞争失败即静默丢帧。
- *   症状指纹：carrier up、协商 1000M、错误计数不涨，但整口收不到包；拔插网线恢复。
- *   只关 1000T 的 EEE，100M 行为完全不动。内核树另有 13 个板级 DTS 用同一写法。
- * 失效后果：不补＝千兆口随机静默丢包（已在同 PHY 同内核的 H88K 上实机踩到）。 */
-&rgmii_phy {
-	eee-broken-1000t;
+/* 4G 模组串口（mini-PCIe 形态，与蓝牙无关） */
+&uart9 {
+	status = "okay";
+	pinctrl-0 = <&uart9m0_xfer>;
 };
+
+/* USB：厂商版 usbdrd3_0(host+extcon)/usbhost3_0 → 本树 usb_host*_xhci 全 host */
+&usbdp_phy0 {
+	rockchip,dp-lane-mux = <2 3>;
+	status = "okay";
+};
+
+&usbdp_phy1 {
+	rockchip,dp-lane-mux = <2 3>;
+	status = "okay";
+};
+
+&usb_host0_xhci {
+	dr_mode = "host";
+	status = "okay";
+};
+
+&usb_host1_xhci {
+	dr_mode = "host";
+	status = "okay";
+};
+
+&usb_host2_xhci {
+	status = "okay";
+};
+
+&usb_host0_ehci {
+	status = "okay";
+};
+
+&usb_host0_ohci {
+	status = "okay";
+};
+
+&usb_host1_ehci {
+	status = "okay";
+};
+
+&usb_host1_ohci {
+	status = "okay";
+};
+
+&vop {
+	status = "okay";
+};
+
+&vop_mmu {
+	status = "okay";
+};
+
+&vp0 {
+	vp0_out_hdmi0: endpoint@ROCKCHIP_VOP2_EP_HDMI0 {
+		reg = <ROCKCHIP_VOP2_EP_HDMI0>;
+		remote-endpoint = <&hdmi0_in_vp0>;
+	};
+};
+
+&vp1 {
+	vp1_out_hdmi1: endpoint@ROCKCHIP_VOP2_EP_HDMI1 {
+		reg = <ROCKCHIP_VOP2_EP_HDMI1>;
+		remote-endpoint = <&hdmi1_in_vp1>;
+	};
+};
+
+&vp2 {
+	/* dp0/dp1 走 vp2（出厂如此）；主线 dp 节点无厂商 route/logo 机制，
+	 * 直连即可 */
+};
+
+/* ══════════════════════════════════════════════════════════════════════
+ * 千兆口 1000BASE-T EEE
+ * RTL8211F + stmmac 组合的固有缺陷：PHY 在 LPI 期间停掉 xMII RX 时钟，
+ * 来包时唤醒竞争失败即静默丢包。症状指纹：carrier up、协商 1000M、
+ * 错误计数不涨，但整口收不到包；拔插网线恢复。只关 1000T 的 EEE。
+ * （vendor 版落在 &rgmii_phy 顶层引用，此处并入 mdio0 的 phy@1 定义）
+ * ══════════════════════════════════════════════════════════════════════ */

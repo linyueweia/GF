@@ -1,49 +1,55 @@
 #!/usr/bin/env bash
 #==========================================================================
-# DC-A588 (RK3588) 飞牛 fnOS 镜像装配 —— 按【实机验证通过】的配方移植自 lyw-hk
+# DC-A588 (RK3588) 官方飞牛 fnOS 镜像装配 —— lyw-hk 三件套配方移植
 #
 # 配方来源：docs/DC-A588-fnOS-配方.md
-#   母本：定昌官方 DC-A588 飞牛整盘镜像（GB-FNNAS-A588-EMMC 系列）。
-#         官方母本本身可启动（实机验证：系统、WiFi 正常），结构与 lyw-hk 母本
-#         同属 Armbian 底座：BOOT 分区 = /dtb/rockchip/ 全板型 dtb 库
-#         + overlay + armbianEnv.txt + boot.scr。
-#   只换一件 + 校验引导键，其余一律不动：
-#     1) 板级 DTB   p1 /dtb/rockchip/rk3588-dc-a588.dtb ← 本仓源码编译产物
-#                   （vendor 6.1 树，含 bootargs 修复 / fiq-debugger 关闭等）
-#     2) p1 /armbianEnv.txt 只【校验】fdtfile 指向同一文件；官方本就如此，
-#        绝不重写整份文件（缺键才补）
+#   母本：官方 fnOS arm64 基镜像（GPT：p1 BOOT ext4 @LBA65536 380MiB /
+#         p2 rootfs；uboot 区 = RKNS@0x8000 + FIT@0x800000）。
+#         厂商魔改飞牛固件的内核不是官方飞牛内核、不能在线更新、GPU 驱动
+#         装不上 —— 所以必须走官方母本 + 三件替换（用户 2026-11-30 裁定）。
+#   只换三件，其余一律不动：
+#     1) u-boot 载荷  [17408B, 16MiB) ← uboot/dc-a588-first16m.bin
+#        （r35 固件引导块，DC-A588 实机验证过 DDR 初始化；起点 17408B
+#         = LBA34 之后，不碰母本 GPT 分区表；止于 16MiB = 官方 p1 之前）
+#     2) 板级 DTB     p1 /dtb/rockchip/rk3588-dc-a588.dtb ← 本仓 CI 编译产物
+#        （unifreq/linux-6.18.y 编出，与官方飞牛内核同源）
+#     3) fnEnv.txt    p1 /fnEnv.txt ← 官方键 + kernelfile + fdtfile（无 initrdfile）
 #
-# 明确【不做】（与 lyw-hk 共同教训）：
-#   · 不注入 u-boot      —— H88K 要换是因为官方镜像起不来；DC-A588 官方
-#                           母本能起，引导块已实机验证，动了就是引入变量
-#   · 不生成 extlinux.conf —— 官方链路 = boot.scr → armbianEnv.txt
-#   · 不放 initrd / 不改内核 / 不改 rootfs / 不改分区
+# 明确【不做】（lyw-hk 共同教训）：
+#   · 不生成 extlinux.conf —— 官方链路 = bootflow/distro boot → /boot.scr → fnEnv
+#   · 不放 initrd、不改内核、不改 rootfs、不改分区
 #
 # 用法:
-#   BASE=<官方 .img> DTB=<dist/rk3588-dc-a588.dtb> \
-#   BUILD_NUM=1 OUT_DIR=out bash build-a588-fnos.sh
+#   BASE=<官方 fnOS 基镜像 .img> DTB=<dist/rk3588-dc-a588.dtb> \
+#   UBOOT=<uboot/dc-a588-first16m.bin> BUILD_NUM=1 OUT_DIR=out \
+#   bash build-a588-fnos.sh
 #==========================================================================
 set -euo pipefail
 
-BASE="${BASE:?需要 BASE=<定昌官方 DC-A588 飞牛基镜像 .img>}"
+BASE="${BASE:?需要 BASE=<官方 fnOS 基镜像 .img>}"
 DTB="${DTB:?需要 DTB=<板级 dtb 路径>}"
+UBOOT="${UBOOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/uboot/dc-a588-first16m.bin}"
 OUT_DIR="${OUT_DIR:-out}"
 BUILD_NUM="${BUILD_NUM:-0}"
 DTB_NAME="rk3588-dc-a588.dtb"
+UB_OFF=17408                       # LBA34 之后，GPT 分区项区结束
+UB_END=$((16*1024*1024))           # 官方 p1 BOOT 从 32MiB 开始，留 16MiB 余量
 
 fail() { echo "✗ $*" >&2; exit 1; }
 ok()   { echo "  ✓ $*"; }
 
-[[ -f "$BASE" ]] || fail "基镜像不存在: $BASE"
-[[ -f "$DTB"  ]] || fail "DTB 不存在: $DTB"
+[[ -f "$BASE"  ]] || fail "基镜像不存在: $BASE"
+[[ -f "$DTB"   ]] || fail "DTB 不存在: $DTB"
+[[ -f "$UBOOT" ]] || fail "u-boot 载荷不存在: $UBOOT"
 
 mkdir -p "$OUT_DIR"
 IMG="$OUT_DIR/fnos_Dc-a588.img"
 DTB_SHA="$(sha256sum "$DTB" | awk '{print $1}')"
 
-echo "==== DC-A588 fnOS 装配（实机验证配方，移植自 lyw-hk）===="
+echo "==== DC-A588 官方 fnOS 装配（三件套配方）===="
 echo "  基镜像 : $BASE ($(stat -c%s "$BASE") B, sha256 $(sha256sum "$BASE" | cut -c1-16)…)"
 echo "  DTB    : $DTB ($(stat -c%s "$DTB") B, sha256 ${DTB_SHA:0:16}…)"
+echo "  u-boot : $UBOOT ($(stat -c%s "$UBOOT") B)"
 echo "  产物   : $IMG"
 
 echo
@@ -52,7 +58,28 @@ cp --reflink=auto "$BASE" "$IMG"
 ok "已复制"
 
 echo
-echo "==== 2) 挂载 BOOT 分区，写入板级 DTB ===="
+echo "==== 2) 注入 u-boot 载荷 [${UB_OFF}, ${UB_END}) ===="
+python3 - "$IMG" "$UBOOT" "$UB_OFF" "$UB_END" <<'PY'
+import sys
+img, ub, off, end = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+payload = open(ub, 'rb').read()
+if len(payload) > end - off:
+    payload = payload[:end - off]
+with open(img, 'r+b') as f:
+    f.seek(off)
+    f.write(payload)
+    f.truncate(max(f.tell(), end))
+d = open(img, 'rb').read(end + 8)
+# 母本 GPT 必须还在（17408B 起点就是为了保它）
+assert d[512:520] == b'EFI PART', "镜像 GPT 头丢失（分区表被覆盖）"
+# r35 引导块：RKNS@0x8000 + FIT@0x800000（dc-a588 实机验证布局）
+assert d[0x8000:0x8004] == b'RKNS', "注入后 RKNS 魔数不在 0x8000"
+assert d[0x800000:0x800004] == bytes.fromhex('d00dfeed'), "注入后 FIT 魔数不在 0x800000"
+print(f"  ✓ 注入完成（GPT 保留 + RKNS@0x8000 + FIT@0x800000，载荷 {len(payload)} B）")
+PY
+
+echo
+echo "==== 3) 挂载 p1，写入板级两件 ===="
 LOOP="$(losetup -fP --show "$IMG")"
 BOOT_MNT="$(mktemp -d)"
 cleanup() {
@@ -67,51 +94,54 @@ sleep 1
 mount "${LOOP}p1" "$BOOT_MNT" || fail "挂载 BOOT 失败"
 ok "p1 = $(lsblk -no FSTYPE "${LOOP}p1")"
 
-# 2.1 官方引导链三要素必须在位（缺一 = 官方链路断，别动它们）
+# 3.1 官方引导链要素必须在位
 [[ -f "$BOOT_MNT/boot.scr" ]] || fail "p1 缺 boot.scr（官方引导链断）"
-[[ -f "$BOOT_MNT/armbianEnv.txt" ]] || fail "p1 缺 armbianEnv.txt"
-ok "引导链 = boot.scr → armbianEnv.txt（官方机制，一行没动）"
 
-# 2.2 板级 DTB（本仓唯一替换件）
+# 3.2 板级 DTB
 mkdir -p "$BOOT_MNT/dtb/rockchip"
 cp -f "$DTB" "$BOOT_MNT/dtb/rockchip/$DTB_NAME"
 [[ "$(sha256sum "$BOOT_MNT/dtb/rockchip/$DTB_NAME" | awk '{print $1}')" == "$DTB_SHA" ]] \
     || fail "DTB 落盘 sha256 不符"
 ok "DTB → dtb/rockchip/$DTB_NAME"
 
-# 2.3 armbianEnv.txt 的 fdtfile 必须指向同一 DTB（只校验/补这一个键，不重写文件）
-if grep -q "^fdtfile=rockchip/$DTB_NAME$" "$BOOT_MNT/armbianEnv.txt"; then
-    ok "armbianEnv.txt fdtfile 已正确（官方原值，未改动）"
-else
-    if grep -q '^fdtfile=' "$BOOT_MNT/armbianEnv.txt"; then
-        sed -i "s#^fdtfile=.*#fdtfile=rockchip/$DTB_NAME#" "$BOOT_MNT/armbianEnv.txt"
-        ok "armbianEnv.txt fdtfile 已改为 rockchip/$DTB_NAME（原有值不是本板 DTB）"
-    else
-        echo "fdtfile=rockchip/$DTB_NAME" >> "$BOOT_MNT/armbianEnv.txt"
-        ok "armbianEnv.txt 追加 fdtfile=rockchip/$DTB_NAME"
-    fi
-    grep -q "^fdtfile=rockchip/$DTB_NAME$" "$BOOT_MNT/armbianEnv.txt" \
-        || fail "fdtfile 写入失败"
-fi
+# 3.3 内核：沿用基镜像自带，不替换
+KERNEL="$(cd "$BOOT_MNT" && ls vmlinuz-* 2>/dev/null | head -1 || true)"
+[[ -n "$KERNEL" && -f "$BOOT_MNT/$KERNEL" ]] || fail "基镜像里找不到内核（vmlinuz-*）"
+ok "内核沿用基镜像: $KERNEL（$(stat -c%s "$BOOT_MNT/$KERNEL") B）—— 官方飞牛内核，可在线更新"
 
-# 2.4 内核：沿用基镜像自带，不替换
-KERNEL="$(cd "$BOOT_MNT" && ls vmlinuz-* Image-* 2>/dev/null | head -1 || true)"
-[[ -n "$KERNEL" && -f "$BOOT_MNT/$KERNEL" ]] || fail "基镜像里找不到内核"
-ok "内核沿用基镜像: $KERNEL（$(stat -c%s "$BOOT_MNT/$KERNEL") B）"
+# 3.4 fnEnv.txt —— 官方键 + 本板 fdtfile；无 initrdfile（官方无 initrd 启动）
+cat > "$BOOT_MNT/fnEnv.txt" <<EOF
+verbosity=7
+bootlogo=false
+console=both
+earlycon=on
+extraargs=cma=256M
+kernelfile=$KERNEL
+fdtfile=rockchip/$DTB_NAME
+EOF
+grep -q "^fdtfile=rockchip/$DTB_NAME$" "$BOOT_MNT/fnEnv.txt" || fail "fnEnv fdtfile 写入失败"
+grep -q "^kernelfile=$KERNEL$"            "$BOOT_MNT/fnEnv.txt" || fail "fnEnv kernelfile 写入失败"
+if grep -q '^initrdfile=' "$BOOT_MNT/fnEnv.txt"; then fail "fnEnv 不应有 initrdfile（官方无 initrd）"; fi
+sed 's/^/     /' "$BOOT_MNT/fnEnv.txt"
 
-# 2.5 清掉会抢引导的东西（如果母本里有的话）
+# 3.5 清掉会抢引导的东西
 rm -rf "$BOOT_MNT/extlinux" 2>/dev/null || true
-ok "无 extlinux 抢引导（官方只走 boot.scr → armbianEnv）"
+rm -f  "$BOOT_MNT/uInitrd"* 2>/dev/null || true
+ok "引导链 = boot.scr → fnEnv（无 extlinux / 无 uInitrd）"
+
+# 3.6 p1 里母本自带的 board.json 原样保留（DC-A588 无风扇，不需要注入）
+if [[ -f "$BOOT_MNT/board.json" ]]; then ok "board.json 沿用母本原样"; fi
 
 sync
 umount "$BOOT_MNT"; losetup -d "$LOOP"; rmdir "$BOOT_MNT"; LOOP=""; trap - EXIT
 
 echo
-echo "==== 3) 分区表自洽（GPT 才需要；本板母本若是 MBR 则 gpt-fix 自动跳过）===="
-python3 tools/gpt-fix.py "$IMG" --apply || { echo "❌ 分区表修复/复检失败"; exit 1; }
+echo "==== 4) GPT 自洽（备份表落镜像末尾 + 全字段 CRC）===="
+SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 "$SELF_DIR/tools/gpt-fix.py" "$IMG" --apply || { echo "❌ GPT 修复/复检失败"; exit 1; }
 
 echo
-echo "==== 4) 打包 ===="
+echo "==== 5) 打包 ===="
 OUT_XZ="$IMG.xz"
 rm -f "$OUT_XZ"
 xz -T0 -9 -c "$IMG" > "$OUT_XZ"

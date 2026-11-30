@@ -1,74 +1,98 @@
-# DC-A588 飞牛 fnOS 可用配方（2026-11-30 建仓时固化）
+# DC-A588 移植官方飞牛内核：可用配方（2026-11-30 固化）
 
-## 结论
+## 结论与裁定（当日三次翻转，最终版）
 
-DC-A588 **有可用的官方飞牛镜像**：`GB-FNNAS-A588-EMMC-20260903-120645.img`
-（GG-DTB 真值库 05_fnOS_Armbian 目录的提取来源；实机验证：启动、WiFi 正常）。
+1. 初版：按"厂商魔改飞牛固件（GB-FNNAS-A588，实机可启动、WiFi 正常）"做
+   vendor 6.1 配方 —— 真件指纹 `rockchip,iommu-v2` ×21 / `rk3588-iommu` ×0。
+2. 用户裁定一：lyw-hk 的方法论是"在飞牛官方内核树里编 DTS"，_vendor 树不对_。
+3. 用户裁定二（终）：**厂商魔改固件的内核根本不是官方飞牛内核，不能在线更新；
+   GPU 驱动装不上（NPU 可以装）。必须把 DC-A588 移植到官方飞牛内核树
+   （unifreq/linux-6.18.y），确保所有功能正常。**
 
-因此 GF 的配方比 lyw-hk（H88K）更保守：**官方母本 + 只换板级 DTB，其余一律不动**。
-H88K 要换 u-boot/fnEnv 是因为它的官方镜像起不来；DC-A588 官方能起，
-动引导块就是引入变量。
+vendor 6.1 配方整版废弃（DTS 留档 refs/vendor-baseline/），本文件为最终配方。
 
-## 一、母本与替换件
+## 一、母本与三件
 
-母本结构（从真件提取目录判定，Armbian 底座）：
-
-- BOOT 分区：全板型 dtb 库（450 个 dtb/dtbo，含 `dtb/rockchip/rk3588-dc-a588.dtb`）
-  + overlay + `armbianEnv.txt` + `boot.scr`
-- 官方真件 DTB 指纹：`sha256 6380e0df5ddaad3931e20884f2905b6f3c8496cdf763d0f69f5f5e00d13390f3`
-  （refs/ 留档作对照基线）
-
-只换：
+母本：官方 fnOS arm64 基镜像（`fnnas-official-arm64-image_rockchip`，
+linyueweia/fnnas-base-images release，与 lyw-hk 同源）。
+GPT：p1 BOOT ext4 @LBA65536 380MiB / p2 rootfs；uboot 区 = RKNS@0x8000 + FIT@0x800000。
 
 | # | 件 | 位置 | 做法 |
 |---|---|---|---|
-| 1 | 板级 DTB | p1 `/dtb/rockchip/rk3588-dc-a588.dtb` | 本仓 CI 编译产物，sha256 落盘自校验 |
+| 1 | u-boot 载荷 | 镜像 [17408B, 16MiB) | uboot/dc-a588-first16m.bin（r35 固件引导块） |
+| 2 | 板级 DTB | p1 /dtb/rockchip/rk3588-dc-a588.dtb | 本仓 CI 编译产物 |
+| 3 | fnEnv.txt | p1 /fnEnv.txt | 官方键 + kernelfile + fdtfile；无 initrdfile |
 
-`armbianEnv.txt` 只校验/补 `fdtfile=rockchip/rk3588-dc-a588.dtb` 一个键。
+- 17408B 起点 = LBA34（GPT 分区项区结束处），注入不碰母本分区表。
+- 16MiB 止点 = r35 FAT boot 分区起点，idbloader+FIT 完整覆盖
+  （r35 布局：RKNS@0x8000 / FIT@0x800000 / FAT@16MiB）。
+- r35 引导块是 DC-A588 **实机验证过 DDR 初始化** 的唯一 u-boot；
+  distro_bootcmd 能力已核对（boot.scr/booti/ext4/efi/GPT/boot_targets 字符串在位）。
+- fnEnv 无 initrdfile —— 官方就是无 initrd 启动，别往上塞。
 
-引导链（官方机制）：`boot.scr` → `armbianEnv.txt` → `load dtb/${fdtfile}` → `booti`。
-母本 `boot.cmd` 自带 `console=ttyS2,1500000`（console=both 时拼入）。
+## 二、内核树与 DTB
 
-## 二、为什么 DTB 必须在 vendor 6.1 树里编（lyw-hk 方法论移植）
+- 树：unifreq/linux-6.18.y @ main（官方飞牛 6.18.18.cXXX-trim 的来源树）。
+- 移植骨架 = 同厂兄弟板 `rk3588-lz-d3588.dts`（jjm2473 移植、已上游进树）。
+- include 链：rk3588.dtsi + rk3588-rk806-single.dtsi（rk806 全轨 + system-power-controller，
+  电压轨双标签 vdd_gpu_s0/vdd_gpu_mem_s0 等与厂商引用名完全兼容）
+  + **rk3588-vngpu.dtsi**（厂商媒体全家桶：mpp_srv/vdpu/rkvdec-v2/rkvenc/jpegd/
+  jpege/iep/rga/av1d/rknpu/厂商 GPU/rng/crypto/system_monitor）
+  + **rk3588-vgnpu-supply.dtsi**（rkvenc0/1、gpu、rknpu 供电）。
+- 兼容串核对（飞牛厂商模块 of_match，lyw-hk 取证）9/9 中 8：
+  mpp-service ✓ / rk3588-rknpu ✓ / mali-valhall ✓ / rga3_core0 ✓ /
+  rkv-decoder-v2 ✓ / vpu-encoder-v2 ✓ / rkv-encoder-v2-core ✓ / ccu ✓；
+  GPU 节点 = "rockchip,rk3588-mali", "arm,mali-valhall-csf"（另有 gpu-panthor）。
+- iommu 命名混合：主线节点 rockchip,rk3588-iommu ×19 + vngpu 厂商节点
+  rockchip,iommu-v2 ×14 —— 与 lz-d3588 上游态一致，两种驱动路径都在。
 
-lyw-hk 的定案：**DTB 必须在飞牛内核同源树里编**，否则 SoC 级绑定
-（iommu/时钟/电源域）配不上内核。树怎么选看飞牛内核本身：
+## 三、板级行为差异（全部有意）
 
-| 板 | 飞牛内核 | 指纹 | 编 DTB 用的树 |
-|---|---|---|---|
-| H88K（lyw-hk） | unifreq 6.18 trim | `rockchip,rk3588-iommu` ×14 | unifreq/linux-6.18.y |
-| DC-A588（本仓） | vendor 6.1（RK SDK） | `rockchip,iommu-v2` ×21 / `rk3588-iommu` ×0 | armbian/linux-rockchip @ rk-6.1-rkr5.1 |
-
-DC-A588 指纹取证：对真件 DTB 反编译计数（2026-11-30，见 refs/）。
-vendor 6.1 家族还有一个旁证：官方真件 BOOT 里是 450 个 Armbian 全板型 dtb
-（含 hlink-h88k / nanopc-t6 等 Armbian vendor 树板卡）。
-
-## 三、板级 DTB 的改造项（每条有出处）
-
-| # | 项 | 原厂状态 | 本仓状态 | 依据 |
+| # | 项 | 厂商版 | 官方版 | 依据 |
 |---|---|---|---|---|
-| 1 | `/chosen/bootargs` | 硬编码 `root=PARTUUID=614e0000-0000`（Android GPT 占位值） | **删除**（`/delete-property/`，继承链全部抹掉） | 2026-11-30 实机事故：刷机后挂根失败进 initramfs |
-| 2 | fiq-debugger | okay（独占 uart2 → ttyFIQ0） | **disabled** + uart2 okay | 同日实机取证：console=ttyS2 静默失效，串口无日志 |
-| 3 | WiFi AP6275P | PCIe（pcie2x1l0@fe170000 + PERST#=GPIO1_B4 + skip-scan-in-resume） | 保持，与官方真件语义逐项一致 | 真件对照 + r35 实机 |
-| 4 | EEE | 无 | `eee-broken-1000t` | RTL8211F + stmmac 静默丢包（H88K 实机踩过） |
-| 5 | 蓝牙 | okay | **disabled** | 有意裁定：无 BT 驱动配套；规格书对外串口另用 |
-| 6 | USB3 口 | — | host + extcon u2phy0 | 与官方真件一致 |
-| 7 | PMIC | rk806 | 补 `system-power-controller` | poweroff 真断电 |
+| 1 | /chosen | 继承 bootargs（含 root=PARTUUID=614e0000-0000） | 只有 stdout-path | 2026-11-30 挂根事故 |
+| 2 | fiq-debugger | 存在（已 disabled） | 本树无此节点 | 官方飞牛口径；uart2 直出 ttyS2 |
+| 3 | /memory | — | 不写 | u-boot fdt_fixup_memory 注入（lyw-hk 对照实验） |
+| 4 | GPU/NPU/媒体 | vendor 6.1 节点 | vngpu 全家桶 | 飞牛模块 of_match |
+| 5 | WiFi AP6275P | PCIe l0 + PERST GPIO1_B4 + skip-scan-in-resume | 同，保留 | 实机 WiFi 正常 |
+| 6 | EEE | eee-broken-1000t | 同，保留（并入 mdio0 phy@1） | RTL8211F 静默丢包 |
+| 7 | 蓝牙 | wireless-bluetooth + uart8 | **不移植** | 驱动不在本树；NAS 不用 |
+| 8 | IR | pwm11 remotectl | **不移植** | remotectl 是 Android BSP 厂商驱动 |
+| 9 | LCD/MIPI/触摸/摄像头 | 大量厂商节点 | 不移植 | 本板无屏无摄像头 |
+| 10 | 音频 | rockchip,multicodecs-card（厂商驱动） | 主线 simple-audio-card + es8328 | 主线驱动匹配 everest,es8328 |
+| 11 | USB | usbdrd3_0 host+extcon / usbhost3_0 | usb_host0/1/2_xhci 全 host | 主线标签；extcon 是厂商绑定 |
+| 12 | 电源域/OPP | rockchip,system-monitor | vngpu 自带 + pd_gpu/pd_npu | lz-d3588 同款 |
 
 ## 四、门禁（CI 逐条断言）
 
-DTB 层（`tools/verify-a588-dts.sh`）：身份 / 无 bootargs / fiq 关 + uart2 开 /
-WiFi PCIe 链路 / iommu-v2 指纹 / PMIC 断电 / EEE / pinctrl -@ 编译完整性
-/ console-rootfs-gate 复合门禁。
-镜像层（`tools/verify-image.sh`）：分区表自洽 / DTB 逐字节 / 引导链三要素 /
-p2 rootfs 在位 / 镜像内 DTB 再过一遍 DTB 门禁。
-对照层：与 refs 官方真件做 WiFi PCIe 语义对照（两树都必须 fe170000 okay + reset-gpios）。
+DTB 层 `tools/verify-a588-dts.sh`：身份 / 无 bootargs / uart2 + 无 fiq /
+WiFi PCIe 三件套 / GPU valhall-csf / NPU 三核三 MMU / 媒体 6 兼容串 /
+vop+hdmi0+hdmi1+hdmirx / 显示链 endpoint / gmac0 rgmii-rxid+tx_delay+EEE /
+RTL8111 口 / eMMC hs400es / sdmmc / USB3 host / PMIC 断电 / RTC / es8388 /
+无 /memory / console-rootfs-gate。
+镜像层 `tools/verify-image.sh`：GPT + RKNS + FIT + u-boot 载荷逐字节 /
+DTB 逐字节 + 门禁 / fnEnv 三键 / boot.scr / 无 extlinux / p2 rootfs。
 
 ## 五、实机验收命令（上板直接跑）
 
 ```sh
-cat /proc/cmdline                 # root=UUID=... console=ttyS2,1500000（无 PARTUUID=614e0000）
-ls /dev/ttyS2                     # 在（fiq-debugger 已让位）
-ls /dev/dri 2>/dev/null; lspci | grep -i wireless   # AP6275P 枚举
-dmesg | grep -iE 'brcmfmac|43752'                     # WiFi 固件加载
+uname -a                          # 6.18.18.cXXX-trim（官方飞牛内核）
+cat /proc/cmdline                 # root=PARTUUID/UUID=... cma=256M（无 614e0000）
+ls /dev/ttyS2                     # 在（无 fiq 抢占）
+grep -E "MemTotal|CmaTotal" /proc/meminfo
+lspci | grep -i wireless          # AP6275P 枚举
+dmesg | grep -iE 'brcmfmac|43752' # WiFi 固件加载
+ls /dev/dri 2>/dev/null           # GPU 驱动装好后应出现
+dmesg | grep -iE 'rknpu|rocket'   # NPU 三核
+lsblk                             # eMMC/TF/SATA
 ```
+
+## 六、首次实机验证预案
+
+- 引导失败特征与定位：lyw-hk「u-boot 打点法」
+  （0x10 脚本执行 → 0x12 读到 p1 → 0x21 内核 → 0x31 DTB → 0x51 已 booti）。
+- 若 r35 u-boot 的 distro_bootcmd 扫不到 p1 的 boot.scr：
+  检查串口 boot_targets 输出；备选方案是从 r35 boot.scr 改造（保 DDR init、
+  换 root= 指向 p2）——但那属于自造引导链，除非三件套实机失败才考虑。
+- WiFi 起不来：先 `lspci` 看 43752 是否枚举（DT 层），再看固件
+  brcmfmac43752-pcie.bin 是否被 fnOS rootfs 携带。

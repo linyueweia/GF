@@ -1,28 +1,31 @@
 #==========================================================================
-# 为 DC-A588 (RK3588) 构建可启动的飞牛 fnOS ARM64 整盘镜像
+# 为 DC-A588 (RK3588) 构建可启动的官方飞牛 fnOS ARM64 镜像
 #
-# 移植自 lyw-hk 的 build-fnos 工作流，按 DC-A588 裁剪：
-#   · 不注入 u-boot（官方母本引导块已实机验证；H88K 要换是因为它官方镜像起不来）
-#   · 只换一件：板级 DTB（本仓源码编译，vendor 6.1 树）→ p1 /dtb/rockchip/
-#   · armbianEnv.txt 只校验/补 fdtfile 一个键，其余官方原样
-#   · 硬门禁：DTB 全套门禁 + 镜像自证（DTB 逐字节 + 引导链三要素 + 分区表自洽）
+# 配方 = lyw-hk（H88K）三件套同款，按 DC-A588 裁剪：
+#   · u-boot 载荷 [17408B, 16MiB) ← uboot/dc-a588-first16m.bin
+#     （r35 固件引导块：DC-A588 实机验证过 DDR 初始化；不碰母本 GPT）
+#   · 板级 DTB p1 /dtb/rockchip/rk3588-dc-a588.dtb ← 本仓 unifreq 树编译产物
+#   · fnEnv.txt（官方键 + kernelfile + fdtfile，无 initrdfile）
+#   · 硬门禁：DTB 全套门禁 + 镜像自证（GPT/RKNS/FIT/载荷逐字节/引导链/分区表）
 #   · 镜像自证不过就不出产物
-#
-# 基镜像来源：定昌官方 DC-A588 飞牛整盘镜像（GB-FNNAS-A588-EMMC 系列）。
-# 通过仓库变量/输入提供直链（可用 ghfast.top / gh-proxy.com 前缀加速）。
 #==========================================================================
 name: Build fnOS DC-A588 Image
 
 on:
   workflow_dispatch:
     inputs:
-      base_image_url:
-        description: "官方母本 .img(.gz/.xz) 直链；留空则用仓库变量 BASE_IMAGE_URL"
+      base_image_tag:
+        description: "基镜像 release tag；latest=自适应最新正式版（推荐）"
         required: false
-        default: ""
+        default: "latest"
+        type: string
+      base_image_asset:
+        description: "基镜像资产名"
+        required: false
+        default: "fnnas-official-arm64-image_rockchip.img.gz"
         type: string
       base_image_sha256:
-        description: "基镜像(下载文件原样) sha256；留空跳过断言"
+        description: "基镜像(解压后) sha256；留空跳过断言"
         required: false
         default: ""
         type: string
@@ -32,6 +35,7 @@ on:
       - "dts/**"
       - "dist/**"
       - "refs/**"
+      - "uboot/**"
       - "*.sh"
       - "tools/**"
       - ".github/workflows/**"
@@ -52,7 +56,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Free disk space
+      - name: Free disk space (基镜像 + 产物 xz 需要空间)
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
                       /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
@@ -65,7 +69,7 @@ jobs:
           sudo apt-get install -y -qq xz-utils device-tree-compiler \
                                      e2fsprogs fdisk parted gzip make gcc flex bison bc
 
-      - name: 编译 DTB（vendor 6.1 内核树）
+      - name: 编译 DTB（官方飞牛内核树 unifreq/linux-6.18.y）
         run: |
           set -e
           chmod +x build-dtb.sh
@@ -78,41 +82,48 @@ jobs:
           chmod +x tools/verify-a588-dts.sh
           bash tools/verify-a588-dts.sh dist/rk3588-dc-a588.dtb
 
-      - name: 下载官方母本
-        env:
-          BASE_IMAGE_URL: ${{ inputs.base_image_url || vars.BASE_IMAGE_URL }}
-          BASE_IMAGE_SHA256: ${{ inputs.base_image_sha256 }}
+      - name: Fetch and unpack fnOS base image
         run: |
           set -e
-          [[ -n "$BASE_IMAGE_URL" ]] || { echo "::error::未提供 base_image_url（输入或仓库变量 BASE_IMAGE_URL）"; exit 1; }
-          mkdir -p base
-          # GitHub 直连不稳时用镜像前缀重试（ghfast.top / gh-proxy.com）
-          for U in "$BASE_IMAGE_URL" \
-                   "https://ghfast.top/$BASE_IMAGE_URL" \
-                   "https://gh-proxy.com/$BASE_IMAGE_URL"; do
-            echo "尝试: $U"
-            curl -fL --retry 3 --connect-timeout 20 -o base/base.img.part "$U" && { echo "下载成功"; break; } || rm -f base/base.img.part
-          done
-          [[ -f base/base.img.part ]] || { echo "::error::三个通道均下载失败"; exit 1; }
-          # 下载到的可能是 .gz/.xz 原始压缩包（URL 不带扩展名时按魔数识别）
-          case "$(file -b base/base.img.part)" in
-            *"gzip"*)  mv base/base.img.part base/base.img.gz;  gunzip base/base.img.gz; mv base/base.img base/raw.img ;;
-            *"XZ"*|*"xz"*) mv base/base.img.part base/base.img.xz; xz -d base/base.img.xz; mv base/base.img base/raw.img ;;
-            *"DOS/MBR"*|*"data"*) mv base/base.img.part base/raw.img ;;
-            *) echo "::error::无法识别文件类型"; exit 1 ;;
-          esac
-          if [[ -n "$BASE_IMAGE_SHA256" ]]; then
-            GOT="$(sha256sum base/raw.img | awk '{print $1}')"
-            [[ "$GOT" == "$BASE_IMAGE_SHA256" ]] || { echo "::error::sha256 不符：期望 $BASE_IMAGE_SHA256 实得 $GOT"; exit 1; }
+          REPO="linyueweia/fnnas-base-images"
+          TAG="${{ inputs.base_image_tag || 'latest' }}"
+          ASSET="${{ inputs.base_image_asset || 'fnnas-official-arm64-image_rockchip.img.gz' }}"
+          if [[ "$TAG" == "latest" ]]; then
+            TAG="$(curl -sf https://api.github.com/repos/$REPO/releases \
+              | jq -r '[.[] | select((.draft|not) and (.prerelease|not) and ((.tag_name|startswith("src-"))|not))][0].tag_name')"
+            [[ -n "$TAG" && "$TAG" != "null" ]] || { echo "::error::拿不到 $REPO 的最新基镜像 tag"; exit 1; }
           fi
-          echo "母本就绪: $(ls -lh base/raw.img)"
-          sudo parted -s base/raw.img unit s print || true
+          echo "基镜像 tag = $TAG"
+          mkdir -p base
+          URL="https://github.com/$REPO/releases/download/${TAG}/${ASSET}"
+          # GitHub 直连不稳时用镜像前缀重试
+          for U in "$URL" "https://ghfast.top/$URL" "https://gh-proxy.com/$URL"; do
+            echo "尝试: $U"
+            curl -fL --retry 3 --connect-timeout 20 -o "base/$ASSET" "$U" && break || rm -f "base/$ASSET"
+          done
+          [[ -f "base/$ASSET" ]] || { echo "::error::三个通道均下载失败"; exit 1; }
+          gzip -t "base/$ASSET"
+          curl -fL --retry 3 -o base/SHA256SUMS "https://github.com/$REPO/releases/download/${TAG}/SHA256SUMS" \
+            && grep " ${ASSET}$" base/SHA256SUMS | (cd base && sha256sum -c -) \
+            && echo "  ✓ gz 校验通过（$TAG）" || echo "  ⚠ 无 SHA256SUMS 或校验失败（跳过）"
+          RAW_NAME="fnnas-official-arm64-image_rockchip.img"
+          gunzip -c "base/$ASSET" > "base/$RAW_NAME"
+          rm -f "base/$ASSET"
+          EXPECT_SHA="${{ inputs.base_image_sha256 || '' }}"
+          RAW_GOT="$(sha256sum "base/$RAW_NAME" | awk '{print $1}')"
+          if [[ -n "$EXPECT_SHA" && "$RAW_GOT" != "$EXPECT_SHA" ]]; then
+            echo "::error::raw sha256 与显式输入不符：期望 $EXPECT_SHA 实得 $RAW_GOT"; exit 1
+          fi
+          echo "  raw sha256: $RAW_GOT"
+          mv "base/$RAW_NAME" base/fnnas-base.img
+          sudo parted -s base/fnnas-base.img unit s print || true
 
-      - name: 装配镜像（母本 + 板级 DTB，其余不动）
+      - name: Assemble fnOS image
         run: |
           set -e
-          sudo -E BASE=base/raw.img \
+          sudo -E BASE=base/fnnas-base.img \
                   DTB=dist/rk3588-dc-a588.dtb \
+                  UBOOT=uboot/dc-a588-first16m.bin \
                   BUILD_NUM="${{ github.run_number }}" \
                   OUT_DIR=out \
                   bash build-a588-fnos.sh
@@ -122,7 +133,8 @@ jobs:
         run: |
           set -e
           IMG="$(ls out/*.img | head -1)"
-          sudo -E DTB=dist/rk3588-dc-a588.dtb bash tools/verify-image.sh "$IMG"
+          sudo -E DTB=dist/rk3588-dc-a588.dtb UBOOT=uboot/dc-a588-first16m.bin \
+               bash tools/verify-image.sh "$IMG"
 
       - name: Show outputs
         run: |
@@ -146,14 +158,16 @@ jobs:
           tag_name: fnos_dc-a588_${{ github.run_number }}
           name: fnOS DC-A588 #${{ github.run_number }}
           body: |
-            为 DC-A588 (RK3588) 构建的飞牛 fnOS ARM64 镜像（整盘 raw，写 eMMC/TF）。
+            为 DC-A588 (RK3588) 构建的官方飞牛 fnOS ARM64 镜像（整盘 raw，写 eMMC/TF）。
 
-            - 配方（移植自 lyw-hk，实机验证）：官方母本 + 只换板级 DTB，
-              u-boot / 内核 / rootfs / 分区一律不动。
-            - DTB：vendor 6.1 树（rk-6.1-rkr5.1，与飞牛内核同族 iommu-v2 ×21）编译，
-              含 /chosen bootargs 修复（2026-11-30 挂根事故）、fiq-debugger 关闭、
-              WiFi AP6275P PCIe 链路、EEE 修复。
-            - 门禁：DTB 硬门禁 + 镜像自证 + 与飞牛官方真件 WiFi 语义对照，全过才出包。
+            - 配方（lyw-hk 三件套）：官方母本 + 换三件（u-boot 载荷 / 板级 DTB / fnEnv.txt），
+              内核、rootfs、分区一律不动 —— 内核为官方飞牛内核，可在线更新。
+            - DTB：unifreq/linux-6.18.y 编译（与飞牛内核同源）。
+              GPU = arm,mali-valhall-csf；NPU = rockchip,rk3588-rknpu（三核）；
+              媒体节点全开（rkvdec/rga/jpegd/jpege/iep 与飞牛厂商模块同口径）。
+              /chosen 无 bootargs（挂根事故修复）；WiFi AP6275P PCIe；EEE 修复。
+            - u-boot：r35 固件引导块（DC-A588 实机验证过 DDR 初始化）。
+            - 门禁：DTB 硬门禁 + 镜像自证（GPT/RKNS/FIT/载荷逐字节/引导链）全过才出包。
             - 刷写：xz 解压后整盘 dd；写入大于镜像的卡请跑
               python3 tools/gpt-fix.py /dev/sdX --apply --renew-partuuid=2
           files: |

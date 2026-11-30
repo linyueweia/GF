@@ -25,34 +25,35 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends device-tree-compiler gcc make flex bison bc
 
-      - name: 编译 DTB（vendor 6.1 内核树 rk-6.1-rkr5.1，与飞牛内核同族）
+      - name: 编译 DTB（官方飞牛内核树 unifreq/linux-6.18.y）
         run: |
           chmod +x build-dtb.sh
           ./build-dtb.sh
 
-      - name: DTB 硬门禁（板级 + SoC 指纹 + 控制台/挂根，逐条断言）
+      - name: DTB 硬门禁（板级 + 官方飞牛模块口径 + 控制台/挂根，逐条断言）
         run: |
           chmod +x tools/verify-a588-dts.sh
           bash tools/verify-a588-dts.sh dist/rk3588-dc-a588.dtb
 
-      - name: 与飞牛官方真件对照（节点/属性级摘要，防语义漂移）
+      - name: 关键节点与树外模块匹配串抽查
         run: |
           set -e
-          dtc -I dtb -O dts dist/rk3588-dc-a588.dtb -o /tmp/ours.dts
-          dtc -I dtb -O dts refs/rk3588-dc-a588-fnos-official.dtb -o /tmp/official.dts
-          echo "---- 关键节点抽查（本板必须有的硬件锚点）----"
-          for node in "pcie@fe170000" "uart2" "usbdrd_dwc3_0" "sdhci" "sdmmc" "ethernet@fe1b0000"; do
-            grep -q "$node" /tmp/ours.dts && echo "OK: $node" || { echo "!! 缺少 $node"; exit 1; }
+          dtc -I dtb -O dts dist/rk3588-dc-a588.dtb -o /tmp/dc-a588.dts
+          echo "---- 关键节点抽查 ----"
+          for node in "pcie@fe170000" "serial@feb50000" "usb@fc000000" "mmc@fe2e0000" \
+                      "mmc@fe2c0000" "ethernet@fe1b0000" "gpu@fb000000" "npu@fdab0000" \
+                      "vop@fdd90000" "hdmi@fde80000" "pmic@0"; do
+            grep -q "$node" /tmp/dc-a588.dts && echo "OK: $node" || { echo "!! 缺少 $node"; exit 1; }
           done
-          echo "---- 与飞牛官方真件的 WiFi 链路语义对照 ----"
-          # 两树都必须：fe170000 okay + PERST# 复位脚 —— 这是"WiFi 能用"的 DT 层判据
-          for f in /tmp/ours.dts /tmp/official.dts; do
-            N=$(sed -n '/pcie@fe170000 {/,/^\t};/p' "$f" | grep -c 'status = "okay"' || true)
-            R=$(sed -n '/pcie@fe170000 {/,/^\t};/p' "$f" | grep -c 'reset-gpios' || true)
-            echo "  $(basename $f): fe170000 okay=$N reset-gpios=$R"
-            [[ "$N" -ge 1 && "$R" -ge 1 ]] || { echo "!! $f 的 WiFi PCIe 链路语义不符"; exit 1; }
+          echo "---- 树外驱动模块 of_match 串（飞牛发行包厂商模块）----"
+          for s in "rockchip,mpp-service" "rockchip,rk3588-rknpu" "arm,mali-valhall" \
+                   "rockchip,rga3_core0" "rockchip,rkv-decoder-v2" \
+                   "rockchip,rkv-encoder-v2-core" "rockchip,rkv-encoder-v2-ccu"; do
+            grep -q "$s" /tmp/dc-a588.dts && echo "OK: $s" || { echo "!! 缺 $s（模块 match 不上，硬件不会起来）"; exit 1; }
           done
-          echo "✓ 与官方真件 WiFi 链路语义一致"
+          echo "---- 官方口径负例（出现即红）----"
+          grep -q 'fiq-debugger' /tmp/dc-a588.dts && { echo "!! 出现 fiq-debugger"; exit 1; } || echo "OK: 无 fiq-debugger"
+          grep -q 'bootargs' /tmp/dc-a588.dts && { echo "!! DTB 里有 bootargs"; exit 1; } || echo "OK: 无 bootargs"
 
       - name: 上传 DTB 产物
         uses: actions/upload-artifact@v4
@@ -71,12 +72,12 @@ jobs:
             dist/rk3588-dc-a588.dtb
             dist/SHA256SUMS
           body: |
-            DC-A588 飞牛 fnOS 用设备树 DTB（仅 DTB，不含固件）
+            DC-A588 官方飞牛 fnOS 用设备树 DTB（仅 DTB，不含固件）
 
-            - 构建：clone armbian/linux-rockchip @ rk-6.1-rkr5.1（vendor 6.1 =
-              DC-A588 飞牛官方内核同族，指纹 iommu-v2 ×21）→ 放入板级 dts/dtsi
+            - 构建：clone unifreq/linux-6.18.y（官方飞牛内核来源树）
+              → 放入板级 rk3588-dc-a588.dts（含 rk3588-vngpu 媒体全家桶）
               → make ARCH=arm64 dtbs
-            - 关键改造：/chosen 无 bootargs（2026-11-30 挂根事故修复）/
-              fiq-debugger 关闭（uart2=ttyS2）/ WiFi AP6275P PCIe 链路 / EEE
-            - 门禁：tools/verify-a588-dts.sh 全过 + 与飞牛官方真件 WiFi 链路语义对照一致
+            - GPU = arm,mali-valhall-csf；NPU = rockchip,rk3588-rknpu（三核）
+              rkvdec/rga/jpegd 等媒体节点全开（与飞牛厂商模块 of_match 同口径）
+            - 门禁：tools/verify-a588-dts.sh 全过
             - fdtfile=rockchip/rk3588-dc-a588.dtb，串口 console=ttyS2,1500000
