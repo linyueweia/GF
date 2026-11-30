@@ -62,6 +62,9 @@ GPT：p1 BOOT ext4 @LBA65536 380MiB / p2 rootfs；uboot 区 = RKNS@0x8000 + FIT@
 | 10 | 音频 | rockchip,multicodecs-card（厂商驱动） | 主线 simple-audio-card + es8328 | 主线驱动匹配 everest,es8328 |
 | 11 | USB | usbdrd3_0 host+extcon / usbhost3_0 | usb_host0/1/2_xhci 全 host | 主线标签；extcon 是厂商绑定 |
 | 12 | 电源域/OPP | rockchip,system-monitor | vngpu 自带 + pd_gpu/pd_npu | lz-d3588 同款 |
+| 13 | CAN0 | &can0 okay（can0m0，GPIO0_C0/C1） | **同，保留** | 真件 fea50000 okay；2026-11-30 移植复查时补入 |
+| 14 | DP0/DP1 | 公共树遗留 okay（无 connector） | **不开** | 规格书无 DP/Type-C 口，DP 与 USB3 共用 usbdp_phy 二选一；真件 endpoint 均 disabled |
+| 15 | suspend 电压轨状态 | regulator-state-mem ×6 | **不移植** | 真件无 rockchip_suspend；NAS 不休眠 |
 
 ## 四、门禁（CI 逐条断言）
 

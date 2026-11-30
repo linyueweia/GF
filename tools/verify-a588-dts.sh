@@ -103,6 +103,8 @@ node 'pcie@fe180000' | grep -q 'status = "okay"' && ok "pcie2x1l1 okay（RTL8111
 node 'mmc@fe2e0000' | grep -q 'mmc-hs400-enhanced-strobe' && ok "eMMC hs400es" \
     || fail "sdhci 缺 hs400es"
 node 'mmc@fe2c0000' | grep -q 'status = "okay"' && ok "sdmmc okay" || fail "sdmmc 未 okay"
+node 'can@fea50000' | grep -q 'status = "okay"' && ok "can0 okay（真件口径）" || fail "can0 未 okay"
+node 'can@fea60000' | grep -q 'status = "disabled"' && ok "can1 disabled（真件口径）" || fail "can1 应为 disabled"
 
 # ---------- ⑨ USB ----------
 node 'usb@fc000000' | grep -q 'dr_mode = "host"' && ok "USB3.0#1 host" \

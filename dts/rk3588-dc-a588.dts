@@ -709,6 +709,12 @@
 	pinctrl-0 = <&uart0m2_xfer>;
 };
 
+/* CAN0（厂商版 &can0 okay，真件 fea50000 okay；默认 pinctrl = can0m0
+ * （GPIO0_C0/C1），与真件 phandle 解析一致。can1/can2 真件 disabled，不开） */
+&can0 {
+	status = "okay";
+};
+
 /* 调试口：官方飞牛链路 console=ttyS2,1500000（无 fiq-debugger 抢占） */
 &uart2 {
 	status = "okay";
