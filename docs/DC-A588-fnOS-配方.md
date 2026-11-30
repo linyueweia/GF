@@ -74,7 +74,10 @@ vop+hdmi0+hdmi1+hdmirx / 显示链 endpoint / gmac0 rgmii-rxid+tx_delay+EEE /
 RTL8111 口 / eMMC hs400es / sdmmc / USB3 host / PMIC 断电 / RTC / es8388 /
 无 /memory / console-rootfs-gate。
 镜像层 `tools/verify-image.sh`：GPT + RKNS + FIT + u-boot 载荷逐字节 /
-DTB 逐字节 + 门禁 / fnEnv 三键 / boot.scr / 无 extlinux / p2 rootfs。
+DTB 逐字节 + 门禁 / fnEnv 三键 / boot.scr / 无 extlinux / board.json 判据 /
+p2 rootfs 魔数 / OS 层 mask 与两件系统服务 enable 自证。
+CI 前置 `tools/tests/board-json-check-test.sh`（1 正例 + 6 负例，秒级，
+hk 同款步骤位置）：判据必须能拦红，否则等于没有判据——hk 的 fan 段就是这样丢的。
 
 ## 五、实机验收命令（上板直接跑）
 
@@ -124,3 +127,9 @@ hk 历史事故：内联副本与 assets 并存 → CI 落地缺段 → 服务�
 
 另：u-boot 载荷窗口 [17408B, 16MiB) 需精确填满（16759808 B），strict 校验
 （hk 同款：不足即 fail）首跑即抓到旧文件短 110KB，已补零并更新 SHA256SUMS。
+
+**装配 IO 已回归 hk 原样**（2026-11-30 20:3x）：run#9 用 debugfs 离线写 p1 已成功
+出包（step9 装配 / step10 自证全绿），但那是 run#3 误判（把 truncate 事故当成
+loop 节点竞态）留下的自造路径。既然 hk 的 losetup + mount 在 run#63 跑通，
+`build-a588-fnos.sh` 第 3) 段已逐句改回 hk 写法（挂 p1 写 DTB/fnEnv/board.json
+→ 挂 p2 做 OS 修复 → 统一 umount），镜像产物不受影响，行为与 hk 完全同构。

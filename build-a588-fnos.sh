@@ -19,9 +19,9 @@
 #   · 不生成 extlinux.conf —— 官方链路 = bootflow/distro boot → /boot.scr → fnEnv
 #   · 不放 initrd、不改内核、不改 rootfs、不改分区
 #
-# p1 写入方式：debugfs 离线编辑 ext4（dd 抽出 → debugfs 写 → dd 写回）。
-#   【不使用 losetup/mount】—— CI runner 上 loop 分区节点生成是异步的
-#   （run#3 失败根因），且受限环境可能根本没有 loop 设备。
+# p1 写入方式：losetup -fP + mount（与 lyw-hk build-h88k-fnos.sh 逐句同款）。
+#   run#3 曾把「镜像没有 p1」误判成 loop 分区节点异步竞态而改用 debugfs 离线写，
+#   真凶其实是 step2 的 truncate（已删）；hk 挂载方案已在 run#63 跑通 → 回归原样。
 #
 # 用法:
 #   BASE=<官方 fnOS 基镜像 .img> DTB=<dist/rk3588-dc-a588.dtb> \
@@ -46,7 +46,7 @@ ok()   { echo "  ✓ $*"; }
 [[ -f "$DTB"   ]] || fail "DTB 不存在: $DTB"
 [[ -f "$UBOOT" ]] || fail "u-boot 载荷不存在: $UBOOT"
 
-for t in parted debugfs; do
+for t in losetup mount parted; do
     command -v "$t" >/dev/null || fail "缺工具: $t"
 done
 
@@ -92,62 +92,43 @@ print(f"  ✓ 注入完成（尺寸保持 {size1} B，GPT 保留 + RKNS + FIT �
 PY
 
 echo
-echo "==== 3) 离线写入板级件（debugfs，免 loop/mount）===="
-TMPD="$(mktemp -d)"
-LOOP=""
+echo "==== 3) 挂载 p1，写入板级三件（losetup + mount，hk 同款）===="
+# 为什么回归挂载：run#3 曾把「镜像没有 p1」误判成 loop 分区节点异步竞态，
+# 于是自造成 debugfs 离线写；真凶其实是 step2 的 truncate（已删）。
+# hk 的挂载方案在 run#63 上跑通 —— 这里逐句照 hk，不再自造 IO 路径。
+LOOP="$(losetup -fP --show "$IMG")"
+BOOT_MNT="$(mktemp -d)"
 ROOT_MNT=""
 cleanup_all() {
+    sync
     mountpoint -q "${ROOT_MNT:-}" 2>/dev/null && umount "$ROOT_MNT" 2>/dev/null || true
-    [[ -n "$LOOP" ]] && losetup -d "$LOOP" 2>/dev/null || true
-    rm -rf "$TMPD"
+    mountpoint -q "$BOOT_MNT" 2>/dev/null && umount "$BOOT_MNT" 2>/dev/null || true
+    [[ -n "${LOOP:-}" ]] && losetup -d "$LOOP" 2>/dev/null || true
+    rmdir "${ROOT_MNT:-}" 2>/dev/null || true
+    rmdir "$BOOT_MNT" 2>/dev/null || true
 }
 trap cleanup_all EXIT
+sleep 1
+[[ -e "${LOOP}p1" ]] || fail "镜像没有 p1 (BOOT)"
+mount "${LOOP}p1" "$BOOT_MNT" || fail "挂载 BOOT 失败"
+ok "p1 = $(lsblk -no FSTYPE "${LOOP}p1")，已挂载"
+
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# p1 几何：从 parted 实测读取（不硬编码）；每条子命令兜底 || true 防静默退出
-parted -s "$IMG" unit B print > "$TMPD/parted.txt" 2>/dev/null || \
-    fail "parted 读分区表失败（镜像损坏？）"
-P1_OFF="$(awk '/^ 1 / {gsub("B","",$2); print $2}' "$TMPD/parted.txt")"
-P1_SIZE="$(awk '/^ 1 / {gsub("B","",$4); print $4}' "$TMPD/parted.txt")"
-P2_OFF="$(awk '/^ 2 / {gsub("B","",$2); print $2}' "$TMPD/parted.txt")"
-[[ -n "${P1_OFF:-}" && -n "${P1_SIZE:-}" ]] || fail "parted 输出里解析不到 p1 几何"
-[[ -n "${P2_OFF:-}" ]] || fail "parted 输出里解析不到 p2 偏移"
-ok "p1 @${P1_OFF}B ${P1_SIZE}B / p2 @${P2_OFF}B"
-
-# 3.0 抽出 p1
-dd if="$IMG" of="$TMPD/p1.img" bs=512 skip=$((P1_OFF/512)) count=$((P1_SIZE/512)) status=none
-debugfs -R 'stat /' "$TMPD/p1.img" >/dev/null 2>&1 \
-    || fail "p1 打不开（不是 ext 文件系统？）"
-ok "p1 已抽出（$(stat -c%s "$TMPD/p1.img") B）"
-
-# 3.1 官方引导链要素必须在位
-debugfs -R 'stat /boot.scr' "$TMPD/p1.img" >/dev/null 2>&1 \
-    || fail "p1 缺 boot.scr（官方引导链断）"
-ok "boot.scr 在位（官方引导链入口）"
-
-# 3.2 板级 DTB：确保目录、删旧、写入、读回比对
-cat > "$TMPD/cmd.txt" <<EOF
-mkdir /dtb
-mkdir /dtb/rockchip
-rm /dtb/rockchip/$DTB_NAME
-write $DTB /dtb/rockchip/$DTB_NAME
-EOF
-debugfs -w -f "$TMPD/cmd.txt" "$TMPD/p1.img" >/dev/null 2>&1 \
-    || fail "debugfs 写 DTB 失败"
-debugfs -R "dump /dtb/rockchip/$DTB_NAME $TMPD/dtb.readback" "$TMPD/p1.img" >/dev/null 2>&1 \
-    || fail "DTB 读回失败"
-[[ "$(sha256sum "$TMPD/dtb.readback" | awk '{print $1}')" == "$DTB_SHA" ]] \
+# 3.1 板级 DTB：确保目录、覆盖写入、读回比对
+mkdir -p "$BOOT_MNT/dtb/rockchip"
+cp -f "$DTB" "$BOOT_MNT/dtb/rockchip/$DTB_NAME"
+[[ "$(sha256sum "$BOOT_MNT/dtb/rockchip/$DTB_NAME" | awk '{print $1}')" == "$DTB_SHA" ]] \
     || fail "DTB 落盘 sha256 不符"
 ok "DTB → dtb/rockchip/$DTB_NAME（读回逐字节一致）"
 
-# 3.3 内核：沿用基镜像自带，不替换
-KERNEL="$(debugfs -R 'ls -l /' "$TMPD/p1.img" 2>/dev/null \
-    | awk '{print $NF}' | grep -m1 '^vmlinuz-')" || true
-[[ -n "${KERNEL:-}" ]] || fail "基镜像里找不到内核（vmlinuz-*）"
-ok "内核沿用基镜像: $KERNEL —— 官方飞牛内核，可在线更新"
+# 3.2 内核：沿用基镜像自带，不替换
+KERNEL="$(cd "$BOOT_MNT" && ls vmlinuz-* 2>/dev/null | head -1 || true)"
+[[ -n "$KERNEL" && -f "$BOOT_MNT/$KERNEL" ]] || fail "基镜像里找不到内核（vmlinuz-*）"
+ok "内核沿用基镜像: $KERNEL（官方飞牛内核，可在线更新）"
 
-# 3.4 fnEnv.txt —— 官方键 + 本板 fdtfile；无 initrdfile（官方无 initrd 启动）
-cat > "$TMPD/fnEnv.txt" <<EOF
+# 3.3 fnEnv.txt —— 官方键 + 本板 fdtfile；无 initrdfile（官方无 initrd 启动）
+cat > "$BOOT_MNT/fnEnv.txt" <<EOF
 verbosity=7
 bootlogo=false
 console=both
@@ -156,46 +137,32 @@ extraargs=cma=256M
 kernelfile=$KERNEL
 fdtfile=rockchip/$DTB_NAME
 EOF
-{ echo "rm /fnEnv.txt"; echo "write $TMPD/fnEnv.txt /fnEnv.txt"; } > "$TMPD/cmd.txt"
-debugfs -w -f "$TMPD/cmd.txt" "$TMPD/p1.img" >/dev/null 2>&1 \
-    || fail "debugfs 写 fnEnv 失败"
-GREPENV="$(debugfs -R 'cat /fnEnv.txt' "$TMPD/p1.img" 2>/dev/null)" || true
-grep -q "^fdtfile=rockchip/$DTB_NAME$" <<<"${GREPENV:-}" || fail "fnEnv fdtfile 写入失败"
-grep -q "^kernelfile=$KERNEL$"            <<<"${GREPENV:-}" || fail "fnEnv kernelfile 写入失败"
-if grep -q '^initrdfile=' <<<"${GREPENV:-}"; then fail "fnEnv 不应有 initrdfile（官方无 initrd）"; fi
-sed 's/^/     /' <<<"$GREPENV"
+grep -q "^fdtfile=rockchip/$DTB_NAME$" "$BOOT_MNT/fnEnv.txt" || fail "fnEnv fdtfile 写入失败"
+grep -q "^kernelfile=$KERNEL$"            "$BOOT_MNT/fnEnv.txt" || fail "fnEnv kernelfile 写入失败"
+if grep -q '^initrdfile=' "$BOOT_MNT/fnEnv.txt"; then fail "fnEnv 不应有 initrdfile（官方无 initrd）"; fi
+sed 's/^/     /' "$BOOT_MNT/fnEnv.txt"
 
-# 3.4b board.json —— 单一来源：assets/dc-a588/board.json（model / led）
+# 3.4 board.json —— 单一来源：assets/dc-a588/board.json（model / led / fan）
 #     hk 历史事故：装配段内联写死一份与 assets 并存，CI 落地的是缺段的那份
 #     → fnOS 服务每开机 failed。现在只拷 assets 那份；判据由
 #     tools/board-json-check.py 单点定义（镜像自证同一份）。
 BOARD_SRC="$SELF_DIR/assets/dc-a588/board.json"
 BOARD_CHECK="$SELF_DIR/tools/board-json-check.py"
-if debugfs -R 'stat /board.json' "$TMPD/p1.img" >/dev/null 2>&1; then
+if [[ -f "$BOOT_MNT/board.json" ]]; then
     [[ -f "$BOARD_SRC"   ]] || fail "缺 $BOARD_SRC（board.json 单一来源）"
     [[ -f "$BOARD_CHECK" ]] || fail "缺 $BOARD_CHECK（board.json 判据）"
-    python3 "$BOARD_CHECK" "$BOARD_SRC" || fail "board.json 判据未通过"
-    { echo "rm /board.json"; echo "write $BOARD_SRC /board.json"; } > "$TMPD/cmd.txt"
-    debugfs -w -f "$TMPD/cmd.txt" "$TMPD/p1.img" >/dev/null 2>&1 || fail "debugfs 写 board.json 失败"
-    debugfs -R "dump /board.json $TMPD/board.json.readback" "$TMPD/p1.img" >/dev/null 2>&1 \
-        || fail "board.json 读回失败"
-    python3 "$BOARD_CHECK" "$TMPD/board.json.readback" --quiet || fail "board.json 落盘判据未通过"
+    cp -f "$BOARD_SRC" "$BOOT_MNT/board.json" || fail "board.json 拷贝失败"
+    python3 "$BOARD_CHECK" "$BOOT_MNT/board.json" || fail "board.json 判据未通过"
     ok "board.json ← assets/dc-a588/board.json（model + work LED；fan=[] 本板无风扇）"
 else
     echo "  · p1 无 board.json（跳过，不判失败）"
 fi
 
-# 3.5 清掉会抢引导的东西（不存在则忽略）
-{ echo "rmdir /extlinux"; } > "$TMPD/cmd.txt"
-debugfs -R 'ls -l /' "$TMPD/p1.img" 2>/dev/null \
-    | awk '{print $NF}' | grep '^uInitrd' | sed 's|^|rm /|' >> "$TMPD/cmd.txt" || true
-debugfs -w -f "$TMPD/cmd.txt" "$TMPD/p1.img" >/dev/null 2>&1 || true
+# 3.5 清掉会抢引导的东西，并确认官方引导链入口在位
+rm -rf "$BOOT_MNT/extlinux" 2>/dev/null || true
+rm -f  "$BOOT_MNT/uInitrd"* 2>/dev/null || true
+[[ -f "$BOOT_MNT/boot.scr" ]] || fail "p1 缺 boot.scr（官方引导链断）"
 ok "引导链 = boot.scr → fnEnv（无 extlinux / 无 uInitrd）"
-
-# 3.6 写回镜像
-dd if="$TMPD/p1.img" of="$IMG" bs=512 seek=$((P1_OFF/512)) conv=notrunc status=none
-sync
-ok "p1 已写回镜像（offset=$P1_OFF，loop/mount 全程未使用）"
 
 echo
 echo "==== 3.7) OS 层修复（挂 p2 rootfs —— hk 3.6/3.6b 同款）===="
@@ -206,12 +173,11 @@ echo "==== 3.7) OS 层修复（挂 p2 rootfs —— hk 3.6/3.6b 同款）===="
 # DC-A588 板级裁定（与 hk 唯一不同处）：本板无风扇硬件（厂商 DTS / 官方真件
 #   DTB 均无 pwm-fan 节点）→ pwm-fancontrol 永远无法成功，一并 mask；
 #   hk 不 mask 是因为 H88K 有风扇（board.json 的 fan 段是它的配置源）。
-LOOP="$(losetup -fP --show "$IMG")"
+ROOT_PART="${LOOP}p2"
+[[ -e "$ROOT_PART" ]] || fail "镜像没有 p2 (rootfs)"
 ROOT_MNT="$(mktemp -d)"
-sleep 1
-[[ -e "${LOOP}p2" ]] || fail "镜像没有 p2 (rootfs)"
-mount "${LOOP}p2" "$ROOT_MNT" || fail "挂载 rootfs 失败"
-ok "p2 = $(lsblk -no FSTYPE "${LOOP}p2")"
+mount "$ROOT_PART" "$ROOT_MNT" || fail "挂载 rootfs 失败"
+ok "p2 = $(lsblk -no FSTYPE "$ROOT_PART")"
 
 DC_MASK="nut-monitor nut-server exim4"
 for u in $DC_MASK; do
@@ -275,8 +241,8 @@ ln -sf ../dc-a588-fix-rknn-core.service \
 ok "已装 NPU 钉死件（rknnlite 默认 core_mask AUTO→ALL 三核并行；本板 DTB 三核全开，与 hk 钉 CORE_0 的差异已注明）"
 
 sync
-umount "$ROOT_MNT" 2>/dev/null || true; losetup -d "$LOOP" 2>/dev/null || true
-rmdir "$ROOT_MNT"; LOOP=""; ROOT_MNT=""; trap - EXIT; rm -rf "$TMPD"
+umount "$ROOT_MNT"; rmdir "$ROOT_MNT"
+umount "$BOOT_MNT"; losetup -d "$LOOP"; rmdir "$BOOT_MNT"; LOOP=""; ROOT_MNT=""; trap - EXIT
 
 echo
 echo "==== 4) GPT 自洽（备份表落镜像末尾 + 全字段 CRC）===="
