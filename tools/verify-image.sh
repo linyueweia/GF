@@ -46,7 +46,7 @@ echo "---- 2) 分区表自洽 ----"
 python3 "$(dirname "$0")/gpt-fix.py" "$IMG" --apply && ok "GPT 全字段自洽"
 
 echo "---- 3) 挂载 p1 校验引导链 ----"
-LOOP="$(losetup -fP --show "$IMG")"
+LOOP="$(losetup -fP --show "$IMG")" || LOOP=""
 BOOT_MNT="$(mktemp -d)"
 cleanup() {
     mountpoint -q "$BOOT_MNT" 2>/dev/null && umount "$BOOT_MNT" 2>/dev/null || true
@@ -54,9 +54,25 @@ cleanup() {
     rmdir "$BOOT_MNT" 2>/dev/null || true
 }
 trap cleanup EXIT
-sleep 1
-[[ -e "${LOOP}p1" ]] || fail "镜像没有 p1 (BOOT)"
-mount "${LOOP}p1" "$BOOT_MNT" || fail "挂载 BOOT 失败"
+# 分区节点生成是异步的：partprobe + settle + 轮询等待；拿不到就按偏移兜底
+P1_OFF="$(parted -s "$IMG" unit B print 2>/dev/null | awk '/^ 1 / {gsub("B","",$2); print $2}')"
+if [[ -n "$LOOP" ]]; then
+    partprobe "$LOOP" 2>/dev/null || true
+    udevadm settle 2>/dev/null || true
+    for i in $(seq 1 20); do
+        [[ -e "${LOOP}p1" ]] && break
+        partprobe "$LOOP" 2>/dev/null || true
+        sleep 0.5
+    done
+fi
+if [[ -n "$LOOP" && -e "${LOOP}p1" ]]; then
+    mount "${LOOP}p1" "$BOOT_MNT" || fail "挂载 BOOT 失败"
+else
+    LOOP=""
+    [[ -n "$P1_OFF" ]] || fail "拿不到 p1 偏移（parted 输出异常）"
+    mount -o loop,offset="$P1_OFF" "$IMG" "$BOOT_MNT" || fail "按偏移挂载 BOOT 失败"
+    echo "  ℹ 已按偏移挂载 p1（offset=$P1_OFF）"
+fi
 
 # 3.1 DTB 逐字节一致
 IN_DTB="$BOOT_MNT/dtb/rockchip/rk3588-dc-a588.dtb"
@@ -83,8 +99,18 @@ KERNEL="$(cd "$BOOT_MNT" && ls vmlinuz-* 2>/dev/null | head -1 || true)"
 ok "内核沿用母本: $KERNEL（官方飞牛内核）"
 
 echo "---- 4) rootfs ----"
-[[ -e "${LOOP}p2" ]] || fail "镜像没有 p2 (rootfs)"
-ok "p2 = $(lsblk -no FSTYPE "${LOOP}p2")"
+if [[ -n "$LOOP" && -e "${LOOP}p2" ]]; then
+    ok "p2 = $(lsblk -no FSTYPE "${LOOP}p2")"
+else
+    # 兜底路径：按偏移读 p2 超级块魔数确认 btrfs/ext4 在位
+    P2_OFF="$(parted -s "$IMG" unit B print 2>/dev/null | awk '/^ 2 / {gsub("B","",$2); print $2}')"
+    [[ -n "$P2_OFF" ]] || fail "拿不到 p2 偏移"
+    MAGIC="$(dd if="$IMG" bs=1 skip=$((P2_OFF + 65536)) count=8 2>/dev/null)"
+    [[ "$MAGIC" == "_BHRfS_"* ]] && ok "p2 = btrfs（超级块魔数在位）" \
+        || { MAGIC="$(dd if="$IMG" bs=2 skip=$((P2_OFF + 1080)) count=1 2>/dev/null)"; \
+             [[ "$MAGIC" == $'\x53\xef' ]] && ok "p2 = ext4（超级块魔数在位）" \
+             || fail "p2 根文件系统魔数不在位"; }
+fi
 
 echo
 echo "✓ 镜像自证全部通过"

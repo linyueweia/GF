@@ -80,7 +80,7 @@ PY
 
 echo
 echo "==== 3) 挂载 p1，写入板级两件 ===="
-LOOP="$(losetup -fP --show "$IMG")"
+LOOP="$(losetup -fP --show "$IMG")" || LOOP=""
 BOOT_MNT="$(mktemp -d)"
 cleanup() {
     sync
@@ -89,10 +89,34 @@ cleanup() {
     rmdir "$BOOT_MNT" 2>/dev/null || true
 }
 trap cleanup EXIT
-sleep 1
-[[ -e "${LOOP}p1" ]] || fail "镜像没有 p1 (BOOT)"
-mount "${LOOP}p1" "$BOOT_MNT" || fail "挂载 BOOT 失败"
-ok "p1 = $(lsblk -no FSTYPE "${LOOP}p1")"
+
+# p1 偏移：从 parted 实测读取（不硬编码），供兜底挂载用
+P1_OFF="$(parted -s "$IMG" unit B print 2>/dev/null \
+    | awk '/^ 1 / {gsub("B","",$2); print $2}')"
+[[ -n "$P1_OFF" ]] || fail "parted 读不到 p1 起始偏移"
+
+if [[ -n "$LOOP" ]]; then
+    # 分区节点生成是异步的：partprobe + settle + 轮询等待
+    partprobe "$LOOP" 2>/dev/null || true
+    udevadm settle 2>/dev/null || true
+    for i in $(seq 1 20); do
+        [[ -e "${LOOP}p1" ]] && break
+        partprobe "$LOOP" 2>/dev/null || true
+        sleep 0.5
+    done
+fi
+
+if [[ -n "$LOOP" && -e "${LOOP}p1" ]]; then
+    mount "${LOOP}p1" "$BOOT_MNT" || fail "挂载 BOOT 失败"
+    ok "p1 = $(lsblk -no FSTYPE "${LOOP}p1")（loop 分区挂载）"
+else
+    # 兜底：无分区节点（受限环境/时序不齐）时按偏移直接挂载
+    echo "  ℹ 分区节点未出现，按偏移挂载 p1（offset=$P1_OFF）"
+    LOOP=""   # 兜底路径不持有 loop，清空避免 cleanup 误删
+    mount -o loop,offset="$P1_OFF" "$IMG" "$BOOT_MNT" \
+        || fail "按偏移挂载 BOOT 失败"
+    ok "p1 = $(stat -f -c %T "$BOOT_MNT")（offset 挂载）"
+fi
 
 # 3.1 官方引导链要素必须在位
 [[ -f "$BOOT_MNT/boot.scr" ]] || fail "p1 缺 boot.scr（官方引导链断）"
@@ -133,7 +157,9 @@ ok "引导链 = boot.scr → fnEnv（无 extlinux / 无 uInitrd）"
 if [[ -f "$BOOT_MNT/board.json" ]]; then ok "board.json 沿用母本原样"; fi
 
 sync
-umount "$BOOT_MNT"; losetup -d "$LOOP"; rmdir "$BOOT_MNT"; LOOP=""; trap - EXIT
+umount "$BOOT_MNT"; rmdir "$BOOT_MNT"
+if [[ -n "$LOOP" ]]; then losetup -d "$LOOP"; LOOP=""; fi
+trap - EXIT
 
 echo
 echo "==== 4) GPT 自洽（备份表落镜像末尾 + 全字段 CRC）===="
