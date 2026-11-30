@@ -5,3 +5,5 @@ base/
 *.img
 *.img.xz
 *.img.gz
+__pycache__/
+*.pyc
