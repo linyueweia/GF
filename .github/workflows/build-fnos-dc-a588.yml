@@ -179,9 +179,19 @@ jobs:
             - 配方（lyw-hk 三件套）：官方母本 + 换三件（u-boot 载荷 / 板级 DTB / fnEnv.txt），
               内核、rootfs、分区一律不动 —— 内核为官方飞牛内核，可在线更新。
             - DTB：unifreq/linux-6.18.y 编译（与飞牛内核同源）。
-              GPU = arm,mali-valhall-csf；NPU = rockchip,rk3588-rknpu（三核）；
-              媒体节点全开（rkvdec/rga/jpegd/jpege/iep 与飞牛厂商模块同口径）。
-              /chosen 无 bootargs（挂根事故修复）；WiFi AP6275P PCIe；EEE 修复。
+              GPU compatible = rockchip,rk3588-mali-csf + arm,mali-valhall（与官方 T6
+              逐字一致，已由镜像内 rkgpu_bifrost_csf.ko 的 of_match 实证命中）；
+              NPU = rockchip,rk3588-rknpu 三核一体 + iommu@fdab9000 四 bank；
+              媒体节点全开（rkvdec 双核+CCU / vdpu / rkvenc / rga3 / av1d / jpeg / iep）。
+              /chosen 无 bootargs（挂根事故修复）；EEE 修复。
+            - 板级（按规格书 DC-A588-V04 与 5 份厂商真件对账）：
+              WiFi AP6275P 走 pcie2x1l0 + PERST#=GPIO1_B4 + WL_REG_ON=GPIO0_C4 常供电；
+              双千兆（gmac0 + pcie2x1l1 RTL8111）；USB 1×OTG(fc000000) + 2×Host +
+              4×USB2.0 控制器；SATA/TF/eMMC/CAN0/HDMI×2+IN/uart0-2-3-7 全开；
+              LVDS/EDP/DSI/CSI/红外/蓝牙不做（厂商真件同样不做，规格书标注默认不贴）。
+            - 说明：GPU/NPU/VPU 的内核驱动已全部就位，但飞牛官方基镜像本身不带
+              libmali / librknnrt 用户态库（基线实测 libmali×0、librknn×0）。NAS 场景
+              不需要它们；若要跑 GPU 渲染或 NPU 推理，需另行安装对应 runtime。
             - u-boot：r35 固件引导块（DC-A588 实机验证过 DDR 初始化）。
             - 门禁：DTB 硬门禁 + 镜像自证（GPT/RKNS/FIT/载荷逐字节/引导链）全过才出包。
             - 刷写：xz 解压后整盘 dd；写入大于镜像的卡请跑

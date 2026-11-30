@@ -77,7 +77,9 @@ jobs:
             - 构建：clone unifreq/linux-6.18.y（官方飞牛内核来源树）
               → 放入板级 rk3588-dc-a588.dts（含 rk3588-vngpu 媒体全家桶）
               → make ARCH=arm64 dtbs
-            - GPU = arm,mali-valhall-csf；NPU = rockchip,rk3588-rknpu（三核）
-              rkvdec/rga/jpegd 等媒体节点全开（与飞牛厂商模块 of_match 同口径）
+            - GPU compatible = rockchip,rk3588-mali-csf + arm,mali-valhall
+              （官方 T6 逐字一致，已由镜像内 rkgpu_bifrost_csf.ko of_match 实证命中）
+              NPU = rockchip,rk3588-rknpu 三核一体 + iommu@fdab9000 四 bank
+              rkvdec(双核+CCU)/vdpu/rkvenc/rga3/av1d/jpeg/iep 全开（与厂商模块同口径）
             - 门禁：tools/verify-a588-dts.sh 全过
             - fdtfile=rockchip/rk3588-dc-a588.dtb，串口 console=ttyS2,1500000
