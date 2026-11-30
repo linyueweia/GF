@@ -122,6 +122,12 @@ jobs:
           mv "base/$RAW_NAME" base/fnnas-base.img
           sudo parted -s base/fnnas-base.img unit s print || true
 
+      - name: 加速器 of_match 实证（GPU 串必须命中模块，否则 0 绑定）
+        run: |
+          set -e
+          chmod +x tools/probe-accel-of-match.sh
+          sudo -E bash tools/probe-accel-of-match.sh base/fnnas-base.img dist/rk3588-dc-a588.dtb
+
       - name: board.json 判据自测（正例 + 6 负例，秒级）
         run: |
           set -e

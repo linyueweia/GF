@@ -6,7 +6,8 @@
 #   · 2026-11-30 实机事故：/chosen 继承 bootargs 硬编码 root=PARTUUID
 #     ⇒ 刷机后挂根失败进 initramfs 急救 shell（GG 仓 /delete-property/ 修复）
 #   · 官方飞牛内核（unifreq 6.18 trim）口径：无 fiq-debugger、无 /memory
-#     （u-boot fdt_fixup_memory 注入）、GPU = arm,mali-valhall-csf、
+#     （u-boot fdt_fixup_memory 注入）、GPU = rk3588-mali-csf + arm,mali-valhall
+#     + arm,mali-bifrost 三串并列、
 #     厂商媒体模块 of_match = mpp-service / rkv-decoder-v2 / rknpu 等
 #   · WiFi AP6275P 走 PCIe（pcie2x1l0@fe170000 + PERST#=GPIO1_B4
 #     + rockchip,skip-scan-in-resume）
@@ -68,20 +69,68 @@ else
     fail "缺 pcie@fe170000 节点（WiFi PCIe 宿主）"
 fi
 
-# ---------- ⑤ GPU / NPU / 媒体：官方飞牛模块 of_match 口径 ----------
-for s in "arm,mali-valhall-csf" "rockchip,rk3588-rknpu" "rockchip,mpp-service" \
-         "rockchip,rkv-decoder-v2" "rockchip,rga3_core0" "rockchip,rkv-encoder-v2-core"; do
-    N=$(grep -c "$s" "$DTS" || true)
-    [[ "$N" -ge 1 ]] && ok "$s ×$N（树外模块 match 得上）" || fail "缺 $s（对应硬件不会起来）"
-done
-if node 'gpu@fb000000' | grep -q 'status = "okay"'; then
+# ---------- ⑤ GPU / NPU / 媒体：飞牛厂商模块 of_match 口径 ----------
+# 判据一律按【节点块】取，不做全树字符串计数 —— 全局计数会把 disabled 的
+# gpu-panthor / 主线 rknn-core 节点也算进去，2026-11-30 就是这么误报"GPU 已配好"的。
+GPU_NODE="$(node 'gpu@fb000000')"
+if echo "$GPU_NODE" | grep -q 'status = "okay"'; then
     ok "gpu@fb000000 okay"
 else
     fail "gpu@fb000000 未 okay"
 fi
-for a in fdab0000 fdac0000 fdad0000; do
-    node "npu@$a" | grep -q 'status = "okay"' && ok "npu@$a okay" || fail "npu@$a 未 okay"
+if echo "$GPU_NODE" | grep -q 'rockchip,rk3588-mali-csf'; then
+    ok "gpu compatible 含 rockchip,rk3588-mali-csf（飞牛 CSF 模块 match 得上）"
+else
+    fail "gpu compatible 缺 rockchip,rk3588-mali-csf（rkgpu_bifrost_csf.ko 会 0 绑定，无 /dev/dri）"
+fi
+echo "$GPU_NODE" | grep -q 'arm,mali-bifrost' \
+    && ok "gpu compatible 兼容 arm,mali-bifrost（vendor 6.1 模块口径）" || true
+
+# NPU：三核一个设备（fdab0000 的三段 reg），core1/2 与两颗独立 IOMMU 必须关
+if node 'npu@fdab0000' | grep -q 'status = "okay"'; then
+    ok "npu@fdab0000 okay（三核一体）"
+else
+    fail "npu@fdab0000 未 okay（NPU 整体不工作）"
+fi
+for a in fdac0000 fdad0000; do
+    if node "npu@$a" | grep -q 'status = "disabled"'; then
+        ok "npu@$a disabled（reg 与 rknpu 三段重叠，不能单独开）"
+    else
+        fail "npu@$a 未 disabled（与 rknpu 抢同一组 reg/中断）"
+    fi
 done
+for a in fdaca000 fdada000; do
+    if node "iommu@$a" | grep -q 'status = "disabled"'; then
+        ok "iommu@$a disabled（MMU bank 已并入 fdab9000）"
+    else
+        fail "iommu@$a 被单独启用（rk_iommu 会抢 rknpu 的 npu1/2 共享中断）"
+    fi
+done
+NPU_MMU="$(node 'iommu@fdab9000')"
+MMU_OK=1
+for a in fdab9000 fdaba000 fdaca000 fdada000; do
+    echo "$NPU_MMU" | grep -q "$a" || MMU_OK=0
+done
+echo "$NPU_MMU" | grep -q 'status = "okay"' || MMU_OK=0
+[[ "$MMU_OK" = 1 ]] && ok "npu iommu@fdab9000 okay + 四 bank（core0/1/2 共用页表）" \
+    || fail "npu iommu 非四 bank / 未 okay（core1/2 完成中断不会触发）"
+
+# 媒体簇：mpp-srv 顶层节点 + 编解码核命名
+node 'mpp-srv' | grep -q 'status = "okay"' && ok "mpp-srv okay（/dev/mpp_service）" \
+    || fail "mpp-srv 未 okay（rk_vcodec 无顶层服务节点）"
+node 'mpp-srv' | grep -q 'taskqueue-count = <0x0*c>' && ok "mpp-srv taskqueue-count = 12" \
+    || echo "  · mpp-srv taskqueue-count 非 12（仅提示）"
+for s in "rockchip,rkv-decoder-v2" "rockchip,rkv-encoder-v2-core" \
+         "rockchip,rga3_core0" "rockchip,rga3_core1" "rockchip,rga2_core0"; do
+    N=$(grep -c "$s" "$DTS" || true)
+    [[ "$N" -ge 1 ]] && ok "$s ×$N" || fail "缺 $s（对应硬件不会起来）"
+done
+node 'iommu@fdca0000' | grep -q 'rockchip,iommu-av1d' && ok "av1d_mmu 带 rockchip,iommu-av1d" \
+    || fail "av1d_mmu 缺 rockchip,iommu-av1d（mpp_av1dec attach iommu 失败）"
+node 'iommu@fdca0000' | grep -q 'status = "okay"' && ok "av1d_mmu okay" || fail "av1d_mmu 未 okay"
+node 'vepu@fdb50000' | grep -q 'status = "disabled"' && ok "vepu disabled（官方 T6 口径）" \
+    || fail "vepu 被启用（官方 T6 是 disabled，编码由 rkvenc 承担）"
+node 'vdpu@fdb50400' | grep -q 'status = "okay"' && ok "vdpu okay" || fail "vdpu 未 okay"
 
 # ---------- ⑥ 显示 ----------
 node 'vop@fdd90000' | grep -q 'status = "okay"' && ok "vop okay" || fail "vop 未 okay"

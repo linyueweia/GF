@@ -77,4 +77,4 @@ ls -la "$OUT"
 sha256sum "$OUT" | tee "$(dirname "$OUT")/SHA256SUMS"
 echo "  ✓ DTB 由官方飞牛内核树编译，SoC 级绑定与内核同源"
 echo "  ---- 产物摘要 ----"
-dtc -I dtb -O dts "$OUT" 2>/dev/null | grep -o 'arm,mali-valhall-csf\|rockchip,rk3588-rknpu\|rockchip,rkv-decoder-v2' | sort | uniq -c | sed 's/^/    /'
+dtc -I dtb -O dts "$OUT" 2>/dev/null | grep -o 'rockchip,rk3588-mali-csf\|arm,mali-valhall\|arm,mali-bifrost\|rockchip,rk3588-rknpu\|rockchip,rkv-decoder-v2\|rockchip,rkv-encoder-v2-core\|rockchip,mpp-service' | sort | uniq -c | sed 's/^/    /'
