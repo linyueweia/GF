@@ -172,9 +172,13 @@ node 'mmc@fe2c0000' | grep -q 'status = "okay"' && ok "sdmmc okay" || fail "sdmm
 node 'can@fea50000' | grep -q 'status = "okay"' && ok "can0 okay（真件口径）" || fail "can0 未 okay"
 node 'can@fea60000' | grep -q 'status = "disabled"' && ok "can1 disabled（真件口径）" || fail "can1 应为 disabled"
 
-# ---------- ⑨ USB ----------
-node 'usb@fc000000' | grep -q 'dr_mode = "host"' && ok "USB3.0#1 host" \
-    || fail "usb_host0_xhci 非 host"
+# ---------- ⑨ USB：1 OTG + 2 XHCI Host ----------
+node 'usb@fc000000' | grep -q 'dr_mode = "otg"' && ok "USB OTG 口 fc000000 = otg（刷机/调试口）" \
+    || fail "usb_host0_xhci(usbdrd3_0) 应为 otg（厂商真件/官方 T6 同为 otg）"
+for a in fc400000 fcd00000; do
+    node "usb@$a" | grep -q 'dr_mode = "host"' && ok "USB Host $a = host" \
+        || fail "usb@$a 应为 host"
+done
 
 # ---------- ⑩ PMIC / 时钟 / 音频 ----------
 have 'system-power-controller' && ok "PMIC system-power-controller（poweroff 真断电）" \
