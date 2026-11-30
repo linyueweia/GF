@@ -51,7 +51,10 @@ for t in losetup mount parted; do
 done
 
 mkdir -p "$OUT_DIR"
-IMG="$OUT_DIR/fnos_Dc-a588.img"
+# 产物命名与 hk 同构：fnos_<渠道>_arm_<版本>_<厂商>-<型号>.img
+#   hk  : fnos_Mainland-PE_arm_12_HINLINK-H88K.img
+#   本板: fnos_Mainland-PE_arm_12_DCZTL-DC-A588.img（DTB model "DCZTL DC A588"）
+IMG="$OUT_DIR/fnos_Mainland-PE_arm_12_DCZTL-DC-A588.img"
 DTB_SHA="$(sha256sum "$DTB" | awk '{print $1}')"
 
 echo "==== DC-A588 官方 fnOS 装配（三件套配方）===="

@@ -13,7 +13,7 @@
 #
 # 用法（CI 里加 sudo）：
 #   sudo -E DTB=dist/rk3588-dc-a588.dtb UBOOT=uboot/dc-a588-first16m.bin \
-#        bash tools/verify-image.sh out/fnos_Dc-a588.img
+#        bash tools/verify-image.sh out/fnos_Mainland-PE_arm_12_DCZTL-DC-A588.img
 #==========================================================================
 set -euo pipefail
 # ERR trap：set -e 静默退出时至少告诉我们死在哪一行（hk 教训：grep 无匹配 + pipefail → 无声 exit 1）

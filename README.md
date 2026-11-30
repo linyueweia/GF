@@ -88,7 +88,7 @@ OUT_DIR=out bash build-a588-fnos.sh
 
 # 3) 自证
 sudo -E DTB=dist/rk3588-dc-a588.dtb UBOOT=uboot/dc-a588-first16m.bin \
-     bash tools/verify-image.sh out/fnos_Dc-a588.img
+     bash tools/verify-image.sh out/fnos_Mainland-PE_arm_12_DCZTL-DC-A588.img
 ```
 
 ## CI
