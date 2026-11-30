@@ -83,6 +83,11 @@ if echo "$GPU_NODE" | grep -q 'rockchip,rk3588-mali-csf'; then
 else
     fail "gpu compatible 缺 rockchip,rk3588-mali-csf（rkgpu_bifrost_csf.ko 会 0 绑定，无 /dev/dri）"
 fi
+if echo "$GPU_NODE" | grep -q 'arm,mali-valhall'; then
+    ok "gpu compatible 含 arm,mali-valhall（模块 of_match 第二条，官方 T6 同款）"
+else
+    fail "gpu compatible 缺 arm,mali-valhall"
+fi
 # 反串必须缺席：这两个串会分别被内核里的 panfrost / panthor 抢走
 # （defconfig DRM_PANFROST=m、DRM_PANTHOR=m，of_match 先注册先绑）
 for forbid in "arm,mali-bifrost" "arm,mali-valhall-csf" "rockchip,rk3588-mali\""; do

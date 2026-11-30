@@ -60,7 +60,9 @@ if [[ -n "$DTB" && -f "$DTB" ]]; then
     if [[ -n "$GPU_KO" ]]; then
         GPU_STR="$(strings -a "$GPU_KO" | grep -aE '^(arm,mali[a-z0-9-]*|rockchip,rk3588-mali[a-z0-9-]*)$' | sort -u)"
         DTB_DTS="$(mktemp)"
-        dtc -I dtb -O dts "$DTB" -o "$DTB_DTS" 2>/dev/null
+        # dtc 把多串 compatible 打印成一行 "a\0b\0c"（字面反斜杠+0），
+        # 直接 grep "\"a\"" 会漏。先把 \0 还原成 ", " 再比对。
+        dtc -I dtb -O dts "$DTB" 2>/dev/null | sed 's/\\0/", "/g' > "$DTB_DTS"
         hit=0
         while read -r s; do
             [[ -n "$s" ]] || continue
@@ -69,12 +71,15 @@ if [[ -n "$DTB" && -f "$DTB" ]]; then
                 hit=1
             fi
         done <<< "$GPU_STR"
-        rm -f "$DTB_DTS"
         if [[ "$hit" = 0 ]]; then
             echo "::error::DTB 的 gpu compatible 与 $GPU_KO 的 of_match 没有任何交集 —— GPU 会 0 绑定"
             echo "  模块侧串："; echo "$GPU_STR" | sed 's/^/    /'
+            echo "  DTB 侧 gpu 节点："
+            sed -n '/gpu@fb000000 {/,/};/p' "$DTB_DTS" | grep -E 'compatible|status' | sed 's/^/    /'
+            rm -f "$DTB_DTS"
             exit 1
         fi
+        rm -f "$DTB_DTS"
     fi
 fi
 echo "==== 取证完成 ===="
