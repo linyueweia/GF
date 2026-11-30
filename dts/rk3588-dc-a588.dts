@@ -11,8 +11,9 @@
  *   include rk3588-vngpu.dtsi（厂商媒体全家桶：mpp_srv/vdpu/rkvdec-v2/rkvenc/
  *   jpegd/jpege/iep/rga/av1d/rknpu/厂商 GPU + rng + crypto + system_monitor）
  *   + rk3588-vgnpu-supply.dtsi（rkvenc0/1、gpu、rknpu 供电与开关）
- *   → GPU 覆盖为 rockchip,rk3588-mali-csf + arm,mali-valhall + arm,mali-bifrost
- *     三串并列（飞牛 BSP 模块与 vendor 6.1 模块都能绑）；NPU = rockchip,rk3588-rknpu
+ *   → GPU 覆盖为 rockchip,rk3588-mali-csf + arm,mali-valhall 两串（与官方 T6
+ *     逐字一致）；bifrost / valhall-csf 一律不写，否则被 panfrost / panthor 抢。
+ *     NPU = rockchip,rk3588-rknpu
  *     （三核一体 + 四 bank IOMMU，均由 vngpu.dtsi 给齐）。
  *   → 主线那组 rknn_core_1/2 与 iommu@fdaca000/fdada000 不启用：前者 reg 与
  *     rknpu 的三段 reg 重叠，后者会以 rk_iommu 抢 rknpu 的 npu1/2 共享中断线
@@ -316,13 +317,18 @@
 };
 
 &gpu {
-	/* 飞牛厂商 GPU 模块（rkgpu_bifrost_csf.ko）的 of_match 在 6.18 线是
-	 * rockchip,rk3588-mali-csf / arm,mali-valhall（lyw-hk 实机 strings 取证）；
-	 * vngpu.dtsi 给的是 vendor 6.1 时代的 arm,mali-bifrost。这里三串并列：
-	 * of_match 按 compatible 列表逐项比对，飞牛哪套模块都能绑上，不赌单一版本。
-	 * 有意不写 arm,mali-valhall-csf —— 那是主线 panthor 的串，本内核若带
-	 * panthor 会被它抢走，与 BSP 模块互斥。 */
-	compatible = "rockchip,rk3588-mali-csf", "arm,mali-valhall", "arm,mali-bifrost";
+	/* 与「真·官方 T6 DTB」逐字一致的串，一个不多一个不少。
+	 * 飞牛厂商 GPU 模块 rkgpu_bifrost_csf.ko 的 of_match 在 6.18 线是
+	 * rockchip,rk3588-mali-csf / arm,mali-valhall（lyw-hk 实机 strings 取证）。
+	 *
+	 * 这两个串**必须避开**（本内核 defconfig 里 DRM_PANFROST=m、DRM_PANTHOR=m，
+	 * of_match 是先注册先绑，不看 compatible 书写顺序）：
+	 *   arm,mali-bifrost    → panfrost 的 match 表里有，会把 GPU 抢走，
+	 *                         它要 nvmem/cooling 配置，绑上即 GPU 全黑；
+	 *   arm,mali-valhall-csf→ panthor 的串（还有 rockchip,rk3588-mali），
+	 *                         同样抢走，与 BSP 模块互斥。
+	 * vngpu.dtsi 原值正是 arm,mali-bifrost，所以这里必须显式覆盖，不能沿用。 */
+	compatible = "rockchip,rk3588-mali-csf", "arm,mali-valhall";
 	power-off-delay-ms = <200>;
 	status = "okay";
 };

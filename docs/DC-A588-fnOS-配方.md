@@ -42,7 +42,10 @@ GPT：p1 BOOT ext4 @LBA65536 380MiB / p2 rootfs；uboot 区 = RKNS@0x8000 + FIT@
 - 兼容串核对（飞牛厂商模块 of_match，lyw-hk 取证）9/9 中 8：
   mpp-service ✓ / rk3588-rknpu ✓ / mali-valhall ✓ / rga3_core0 ✓ /
   rkv-decoder-v2 ✓ / vpu-encoder-v2 ✓ / rkv-encoder-v2-core ✓ / ccu ✓；
-  GPU 节点 = 三串并列 "rockchip,rk3588-mali-csf" / "arm,mali-valhall" / "arm,mali-bifrost"
+  GPU 节点 = 两串 "rockchip,rk3588-mali-csf" / "arm,mali-valhall"（官方 T6 逐字同款）
+  —— 禁写 "arm,mali-bifrost"（panfrost 的 match 表里有，抢走后 GPU 全黑）、
+  禁写 "arm,mali-valhall-csf" 与 "rockchip,rk3588-mali"（panthor 的串）；
+  gpu-panthor@fb000000 节点必须保持 disabled
   （vngpu 原值只有第三串；飞牛 6.18 的 rkgpu_bifrost_csf.ko 认前两串，并列后两代都能绑）。
 - iommu 命名混合：主线节点 rockchip,rk3588-iommu ×19 + vngpu 厂商节点
   rockchip,iommu-v2 ×14 —— 与 lz-d3588 上游态一致，两种驱动路径都在。

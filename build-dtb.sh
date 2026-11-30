@@ -12,7 +12,7 @@
 #   即 unifreq/linux-6.18.y（6.18.18.cXXX-trim 的来源树，与 H88K 同一条线）。
 #   板级 DTS 已按同厂兄弟板 rk3588-lz-d3588.dts（已上游进本树）的骨架重写：
 #   include rk3588-vngpu.dtsi（厂商媒体全家桶）+ rk3588-vgnpu-supply.dtsi，
-#   GPU = arm,mali-valhall-csf、NPU = rockchip,rk3588-rknpu。
+#   GPU = rockchip,rk3588-mali-csf + arm,mali-valhall、NPU = rockchip,rk3588-rknpu。
 #   （vendor 6.1 版 DTS 见 refs/vendor-baseline/，仅留档对照。）
 #
 # 用法：
@@ -77,4 +77,4 @@ ls -la "$OUT"
 sha256sum "$OUT" | tee "$(dirname "$OUT")/SHA256SUMS"
 echo "  ✓ DTB 由官方飞牛内核树编译，SoC 级绑定与内核同源"
 echo "  ---- 产物摘要 ----"
-dtc -I dtb -O dts "$OUT" 2>/dev/null | grep -o 'rockchip,rk3588-mali-csf\|arm,mali-valhall\|arm,mali-bifrost\|rockchip,rk3588-rknpu\|rockchip,rkv-decoder-v2\|rockchip,rkv-encoder-v2-core\|rockchip,mpp-service' | sort | uniq -c | sed 's/^/    /'
+dtc -I dtb -O dts "$OUT" 2>/dev/null | grep -o 'rockchip,rk3588-mali-csf\|arm,mali-valhall\|rockchip,rk3588-rknpu\|rockchip,rkv-decoder-v2\|rockchip,rkv-encoder-v2-core\|rockchip,mpp-service' | sort | uniq -c | sed 's/^/    /'

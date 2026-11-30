@@ -7,7 +7,7 @@
 #     ⇒ 刷机后挂根失败进 initramfs 急救 shell（GG 仓 /delete-property/ 修复）
 #   · 官方飞牛内核（unifreq 6.18 trim）口径：无 fiq-debugger、无 /memory
 #     （u-boot fdt_fixup_memory 注入）、GPU = rk3588-mali-csf + arm,mali-valhall
-#     + arm,mali-bifrost 三串并列、
+#     两串（与官方 T6 逐字一致；bifrost / valhall-csf 会被 panfrost / panthor 抢）、
 #     厂商媒体模块 of_match = mpp-service / rkv-decoder-v2 / rknpu 等
 #   · WiFi AP6275P 走 PCIe（pcie2x1l0@fe170000 + PERST#=GPIO1_B4
 #     + rockchip,skip-scan-in-resume）
@@ -83,8 +83,20 @@ if echo "$GPU_NODE" | grep -q 'rockchip,rk3588-mali-csf'; then
 else
     fail "gpu compatible 缺 rockchip,rk3588-mali-csf（rkgpu_bifrost_csf.ko 会 0 绑定，无 /dev/dri）"
 fi
-echo "$GPU_NODE" | grep -q 'arm,mali-bifrost' \
-    && ok "gpu compatible 兼容 arm,mali-bifrost（vendor 6.1 模块口径）" || true
+# 反串必须缺席：这两个串会分别被内核里的 panfrost / panthor 抢走
+# （defconfig DRM_PANFROST=m、DRM_PANTHOR=m，of_match 先注册先绑）
+for forbid in "arm,mali-bifrost" "arm,mali-valhall-csf" "rockchip,rk3588-mali\""; do
+    if echo "$GPU_NODE" | grep -q "$forbid"; then
+        fail "gpu compatible 含 \"$forbid\"（会被 panfrost/panthor 抢占，GPU 起不来）"
+    else
+        ok "gpu compatible 无 \"$forbid\"（不会被主线驱动抢占）"
+    fi
+done
+if node 'gpu-panthor@fb000000' | grep -q 'status = "disabled"'; then
+    ok "gpu-panthor@fb000000 disabled（否则 panthor 会抢 GPU）"
+else
+    fail "gpu-panthor@fb000000 未 disabled（panthor 会抢走 GPU）"
+fi
 
 # NPU：三核一个设备（fdab0000 的三段 reg），core1/2 与两颗独立 IOMMU 必须关
 if node 'npu@fdab0000' | grep -q 'status = "okay"'; then

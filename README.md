@@ -37,7 +37,7 @@
 
 | 功能 | DT 口径 | 依据 |
 |---|---|---|
-| GPU | `gpu@fb000000` compatible 三串并列：`rockchip,rk3588-mali-csf` + `arm,mali-valhall` + `arm,mali-bifrost`，okay | 飞牛 `rkgpu_bifrost_csf.ko` 的 of_match（lyw-hk 实机取证）+ vendor 6.1 口径，两代模块都能绑 |
+| GPU | `gpu@fb000000` compatible 两串：`rockchip,rk3588-mali-csf` + `arm,mali-valhall`，okay；`gpu-panthor` 保持 disabled | 官方 T6 DTB 逐字同款。本内核 `DRM_PANFROST=m`/`DRM_PANTHOR=m`，`arm,mali-bifrost` 会被 panfrost 抢、`arm,mali-valhall-csf`/`rockchip,rk3588-mali` 会被 panthor 抢 |
 | NPU | `rockchip,rk3588-rknpu` 三核一体（fdab 三段 reg）+ `iommu@fdab9000` 四 bank；`npu@fdac/fdad` 与 `iommu@fdaca/fdada` 保持 disabled | 官方 T6 DTB 逐节点；lyw-hk 实机三核 +63% |
 | VPU/JPEG/RGA/IEP/AV1 | `mpp-service` + `rkv-decoder-v2` + `rkv-encoder-v2-core` ×2 + rga3/jpege/jpegd/iep 全开 | 飞牛厂商模块 of_match（lyw-hk 取证） |
 | WiFi AP6275P | `pcie2x1l0@fe170000` okay + PERST#=GPIO1_B4 + skip-scan-in-resume | r35/真件对照，实机 WiFi 正常 |
