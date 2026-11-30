@@ -1,0 +1,7 @@
+kernel/
+dist/
+out/
+base/
+*.img
+*.img.xz
+*.img.gz
