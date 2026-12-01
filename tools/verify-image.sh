@@ -181,11 +181,21 @@ else
     fail "rootfs 里找不到可执行的 init —— 起不来"
 fi
 [[ -f "$ROOT_MNT/etc/fstab" ]] && ok "/etc/fstab 在位" || fail "rootfs 缺 /etc/fstab"
-# fstab 里不能有条目把 / 指向别的设备（会与引导器给的 root= 打架）
-if awk '$2=="/" && $1!="#" {print}' "$ROOT_MNT/etc/fstab" 2>/dev/null | grep -q .; then
-    fail "/etc/fstab 里有 / 的挂载项（会覆盖引导器的 root=）"
+# fstab 的 / 项：允许存在（官方基镜像原样就带），但必须锚定本镜像 p2 的 UUID。
+# 判据为什么不是"禁止 / 项"：官方镜像自带这一行，禁了等于让产物比原厂更"特别"，
+# 且 systemd 对已挂载的 / 只做 remount 复核，UUID 对得上就是无害的。
+# 真正致命的是"指向别的设备"——写死 /dev/sdX、/dev/mmcblkX 或 SDK 占位
+# PARTUUID=614e0000-0000，换介质/换盘符即 emergency。这里按 UUID 精确比对。
+ROOT_FS_UUID="$(blkid -s UUID -o value "${LOOP}p2" 2>/dev/null || true)"
+[[ -n "$ROOT_FS_UUID" ]] || fail "读不到 p2 文件系统 UUID"
+FSTAB_ROOT="$(awk '$1 !~ /^#/ && $2 == "/" {print $1; exit}' "$ROOT_MNT/etc/fstab" 2>/dev/null || true)"
+if [[ -z "$FSTAB_ROOT" ]]; then
+    ok "/etc/fstab 无 / 项（root 只由引导器给，不打架）"
+elif [[ "$FSTAB_ROOT" == "UUID=$ROOT_FS_UUID" ]]; then
+    ok "/etc/fstab / 项 = UUID=$ROOT_FS_UUID（与 p2 实盘一致，换介质不挂错）"
+else
+    fail "/etc/fstab / 项 = $FSTAB_ROOT，与 p2 实盘 UUID=$ROOT_FS_UUID 不一致（换介质即挂错）"
 fi
-ok "fstab 无 / 项（root 只由引导器给，不打架）"
 
 umount "$ROOT_MNT" 2>/dev/null || true; losetup -d "$LOOP" 2>/dev/null || true; LOOP=""
 

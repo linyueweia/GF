@@ -243,6 +243,48 @@ ln -sf ../dc-a588-fix-rknn-core.service \
     || fail "自证：dc-a588-fix-rknn-core.service 未 enable"
 ok "已装 NPU 钉死件（rknnlite 默认 core_mask AUTO→ALL 三核并行；本板 DTB 三核全开，与 hk 钉 CORE_0 的差异已注明）"
 
+# 3.7c fstab 根项规范化 —— 只解决「挂根」这一件事
+# 官方基镜像自带 /etc/fstab，其 / 项可能是写死的块设备名（/dev/mmcblk0p2 之类）。
+# 刷到 eMMC 时恰好对得上，一旦换介质（U 盘 / NVMe / 另一块盘）设备名就变，
+# systemd 对 fstab 里的 / 做依赖校验，指错即 "dependency failed" → emergency。
+# 这里统一改写成 UUID=<本镜像 p2 的文件系统 UUID>：UUID 随镜像走，换介质不变。
+# 只改 / 这一行的第一格，fstype / options（含 subvol=@）/ dump / pass 原样保留，
+# 注释与其余行一个字节都不动。
+echo "  · 原 fstab（诊断用，逐行打印）："
+sed 's/^/      | /' "$ROOT_MNT/etc/fstab" 2>/dev/null || echo "      | (无 /etc/fstab)"
+ROOT_FS_UUID="$(blkid -s UUID -o value "$ROOT_PART" 2>/dev/null || true)"
+[[ -n "$ROOT_FS_UUID" ]] || fail "读不到 p2 文件系统 UUID（blkid 失败）"
+python3 - "$ROOT_MNT/etc/fstab" "$ROOT_FS_UUID" <<'PY' || fail "fstab 根项规范化失败"
+import sys, os
+p, u = sys.argv[1], sys.argv[2]
+if not os.path.exists(p):
+    print("  · 无 /etc/fstab（跳过）"); raise SystemExit(0)
+lines = open(p, encoding='utf-8', errors='surrogateescape').read().splitlines()
+out, seen = [], False
+for ln in lines:
+    s = ln.strip()
+    if s and not s.startswith('#'):
+        f = ln.split()
+        if len(f) >= 2 and f[1] == '/':
+            seen = True
+            old = f[0]
+            if old != 'UUID=' + u:
+                f[0] = 'UUID=' + u
+                ln = ' '.join(f)
+                print(f"  ✓ fstab / 项：{old} → UUID={u}")
+            else:
+                print(f"  ✓ fstab / 项已是 UUID={u}（原样）")
+    out.append(ln)
+if not seen:
+    print("  · fstab 无 / 项（root 只由引导器给，保持原样）")
+open(p, 'w', encoding='utf-8', errors='surrogateescape').write('\n'.join(out) + ('\n' if out else ''))
+PY
+# 自证：/ 项要么不存在，要么就是本镜像的 UUID
+awk '$1 !~ /^#/ && $2 == "/" {print $1}' "$ROOT_MNT/etc/fstab" 2>/dev/null | while read -r d; do
+    [[ "$d" == "UUID=$ROOT_FS_UUID" ]] || fail "fstab / 项仍是 $d（期望 UUID=$ROOT_FS_UUID）"
+done
+ok "fstab 根项已锚定 UUID=$ROOT_FS_UUID（换介质不挂错）"
+
 sync
 umount "$ROOT_MNT"; rmdir "$ROOT_MNT"
 umount "$BOOT_MNT"; losetup -d "$LOOP"; rmdir "$BOOT_MNT"; LOOP=""; ROOT_MNT=""; trap - EXIT
