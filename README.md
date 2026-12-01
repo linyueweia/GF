@@ -3,6 +3,18 @@
 参照 [lyw-hk](https://github.com/linyueweia/lyw-hk)（H88K 官方飞牛适配仓）建立，
 方法论逐条移植，板级判据全部换成 DC-A588 取证。
 
+> **与 GG 仓的边界：两套系统，不是「同一系统的两个适配」**
+>
+> 本仓 = 官方**飞牛 fnOS** 基镜像 + 三件替换（u-boot / DTB / fnEnv.txt），
+> 根文件系统与内核体系都是飞牛的（`unifreq/linux-6.18.y`，可在线更新）。
+> GG 仓 = 从 `jjm2473/armbian-easepi` 框架**整机构建**的 **iNextOS**（Debian/Armbian
+> 派生，`linux-rk35xx-vendor` 6.1）—— 不同内核、不同 rootfs、不同包源、不同更新通道。
+> 两仓只共享**板级事实**（同一块 DC-A588、同一份规格书与引脚坐标），DTB 节点路径
+> 可互相取证；**内核相关属性必须各按自己的内核树裁定**。例如 GPU `compatible`：
+> 本仓 `rockchip,rk3588-mali-csf` + `arm,mali-valhall`（6.18/panthor），
+> GG 仓 `arm,mali-bifrost`（vendor 6.1/kbase）—— 这是内核差异，不是口径不一致。
+> 任何一仓的结论都不得直接套到另一仓。
+
 ## 一句话结论
 
 厂商的 DC-A588"飞牛"固件是**魔改版**：内核是 vendor 6.1、不是官方飞牛内核，

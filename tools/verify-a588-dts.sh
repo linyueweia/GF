@@ -4,7 +4,8 @@
 #
 # 判据来源（全部有出处，见 docs/DC-A588-fnOS-配方.md）：
 #   · 2026-11-30 实机事故：/chosen 继承 bootargs 硬编码 root=PARTUUID
-#     ⇒ 刷机后挂根失败进 initramfs 急救 shell（GG 仓 /delete-property/ 修复）
+#     ⇒ 刷机后挂根失败进 initramfs 急救 shell（同板在 GG/iNextOS 线的同类问题
+#       用 /delete-property/ 修，本仓按飞牛内核口径同样处理）
 #   · 官方飞牛内核（unifreq 6.18 trim）口径：无 fiq-debugger、无 /memory
 #     （u-boot fdt_fixup_memory 注入）、GPU = rk3588-mali-csf + arm,mali-valhall
 #     两串（与官方 T6 逐字一致；bifrost / valhall-csf 会被 panfrost / panthor 抢）、
