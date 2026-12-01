@@ -22,9 +22,11 @@
  * 与厂商版的行为差异（有意，每条都有出处）：
  *   · /chosen 无 bootargs —— root 由引导器现场取（2026-11-30 挂根事故）
  *   · fiq-debugger 不存在（unifreq 树本就没有）→ uart2 直出 ttyS2
- *   · 蓝牙关闭（厂商 wireless-bluetooth/bluetooth-platdata 驱动不在本树，
- *     项目为 NAS/软路由本就不用蓝牙，uart8 让位）；WiFi 的 WL_REG_ON
- *     改用 always-on regulator-fixed 上电（厂商靠 rfkill-wlan 驱动拉高）
+ *   · 蓝牙走主线等价物：uart8 + serdev "brcm,bcm43752-bt"（hci_bcm），
+ *     BT_REG_ON=GPIO0_C6 / HOST_WAKE_BT=GPIO0_C5 / BT_WAKE_HOST=GPIO0_PA0；
+ *     厂商的 bluetooth-platdata 不在本树，故不移植它
+ *   · WiFi 的 WL_REG_ON 改用 always-on regulator-fixed 上电
+ *     （厂商靠 rfkill-wlan 驱动拉高，该驱动不在本树）
  *   · USB OTG 口(fc000000) 写 dr_mode="otg"：厂商真件与官方 T6 同为 otg
  *   · IR（pwm11 remotectl）不移植 —— remotectl 是 Android BSP 厂商驱动，
  *     unifreq 树没有；NAS 不用遥控
@@ -624,6 +626,19 @@
 			rockchip,pins = <0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_up>;
 		};
 	};
+
+	wireless-bluetooth {
+		/* AP6275P 的 BT 三根控制脚（脚位与厂商真件逐字一致） */
+		bt_reg_on: bt-reg-on {
+			rockchip,pins = <0 RK_PC6 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+		bt_host_wake: bt-host-wake {
+			rockchip,pins = <0 RK_PC5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+		bt_wake_host: bt-wake-host {
+			rockchip,pins = <0 RK_PA0 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+	};
 };
 
 &pcie2x1l0 {
@@ -761,6 +776,30 @@
 	status = "okay";
 	pinctrl-names = "default";
 	pinctrl-0 = <&uart7m1_xfer>;
+};
+
+/* 蓝牙（规格书 "BT5.0，支持 BLE"）：AP6275P 的 BT 核挂 uart8（m1 组，
+ * 占 GPIO3_A2/A3/A4/A5）。
+ * 厂商用 bluetooth-platdata（不在本树），主线等价物是 hci_bcm 的 serdev
+ * 驱动 —— unifreq 6.18 树的 of_match 里有 "brcm,bcm43752-bt"，且
+ * defconfig 已置 BT_HCIUART_BCM=y（隐含 BT_HCIUART_SERDEV）。
+ * 控制脚按厂商真件：BT_REG_ON=GPIO0_C6、HOST_WAKE_BT=GPIO0_C5、
+ * BT_WAKE_HOST=GPIO0_PA0。不开 RTS/CTS（省两根脚，NAS 场景够用）。 */
+&uart8 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart8m1_xfer>;
+
+	bluetooth {
+		compatible = "brcm,bcm43752-bt";
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_reg_on &bt_host_wake &bt_wake_host>;
+		shutdown-gpios = <&gpio0 RK_PC6 GPIO_ACTIVE_HIGH>;
+		device-wakeup-gpios = <&gpio0 RK_PC5 GPIO_ACTIVE_HIGH>;
+		interrupts-extended = <&gpio0 RK_PA0 IRQ_TYPE_LEVEL_LOW>;
+		interrupt-names = "host-wakeup";
+		max-speed = <1500000>;
+	};
 };
 
 &uart9 {

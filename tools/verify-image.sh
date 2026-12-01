@@ -172,7 +172,91 @@ ok "MAC 稳定件就位且已 enable"
     || fail "dc-a588-fix-rknn-core.service 未 enable"
 ok "NPU 钉死件就位且已 enable（rknnlite 默认 core_mask → NPU_CORE_ALL）"
 
+# 5.4 挂根三件套：init 可执行 + fstab 在位（挂得上还要起得来）
+if [[ -x "$ROOT_MNT/sbin/init" ]]; then
+    ok "rootfs /sbin/init 可执行（$(readlink -f "$ROOT_MNT/sbin/init" 2>/dev/null || echo /sbin/init)）"
+elif [[ -x "$ROOT_MNT/usr/lib/systemd/systemd" ]]; then
+    ok "rootfs /usr/lib/systemd/systemd 可执行（无 /sbin/init 软链，systemd 直启）"
+else
+    fail "rootfs 里找不到可执行的 init —— 起不来"
+fi
+[[ -f "$ROOT_MNT/etc/fstab" ]] && ok "/etc/fstab 在位" || fail "rootfs 缺 /etc/fstab"
+# fstab 里不能有条目把 / 指向别的设备（会与引导器给的 root= 打架）
+if awk '$2=="/" && $1!="#" {print}' "$ROOT_MNT/etc/fstab" 2>/dev/null | grep -q .; then
+    fail "/etc/fstab 里有 / 的挂载项（会覆盖引导器的 root=）"
+fi
+ok "fstab 无 / 项（root 只由引导器给，不打架）"
+
 umount "$ROOT_MNT" 2>/dev/null || true; losetup -d "$LOOP" 2>/dev/null || true; LOOP=""
+
+echo "---- 6) 挂根闭环（引导器 root= ↔ p2 PARTUUID ↔ 原厂契约）----"
+# 逻辑：原厂镜像能起，说明 boot.scr ↔ p2 的挂根契约天然成立；
+# 我们要证的是"没破坏这份契约" —— GPT/分区 UUID 未变、boot.scr 未改、内核未换。
+p2_partuuid() {
+    python3 - "$1" <<'PY'
+import sys, struct, uuid
+f = open(sys.argv[1], 'rb'); f.seek(512); h = f.read(92)
+if h[:8] != b'EFI PART': sys.exit(2)
+lba = struct.unpack_from('<Q', h, 72)[0]
+n   = struct.unpack_from('<I', h, 80)[0]
+sz  = struct.unpack_from('<I', h, 84)[0]
+if n < 2: sys.exit(3)
+f.seek(lba * 512 + sz)          # 第 2 项
+e = f.read(sz)
+print(str(uuid.UUID(bytes_le=e[16:32])))
+PY
+}
+P2_UUID="$(p2_partuuid "$IMG")" || fail "解析产物 p2 PARTUUID 失败"
+ok "产物 p2 PARTUUID = $P2_UUID"
+
+# 6.1 boot.scr 里 root= 的线索（诊断，不判红——可能是 u-boot 变量展开）
+debugfs -R "dump /boot.scr $TMPD/boot.scr.img" "$TMPD/p1.img" >/dev/null 2>&1 || true
+if [[ -s "$TMPD/boot.scr.img" ]]; then
+    strings -a "$TMPD/boot.scr.img" | grep -aoE 'root=[A-Za-z0-9=_/${}.:-]+' | sort -u | sed 's/^/     boot.scr: /' || true
+    GIVEN_RAW="$(strings -a "$TMPD/boot.scr.img" | grep -aoE 'PARTUUID=[0-9a-fA-F-]{8,}' | head -1 || true)"
+    GIVEN="${GIVEN_RAW#PARTUUID=}"
+    if [[ -n "${GIVEN:-}" ]]; then
+        [[ "$GIVEN" == "$P2_UUID" ]] \
+            && ok "boot.scr 的 root=PARTUUID=$GIVEN 与 p2 一致（挂根锚点对得上）" \
+            || fail "boot.scr 指向 PARTUUID=$GIVEN，但 p2 是 $P2_UUID —— 必然挂不上根"
+    else
+        echo "  · boot.scr 未出现字面 PARTUUID（多为变量展开），改为校验与原厂契约逐字节一致"
+    fi
+fi
+
+# 6.2 与基镜像的"原厂契约"逐字节比对（GPT / boot.scr / 内核三件不许动）
+if [[ -n "${BASE:-}" && -f "${BASE:-}" ]]; then
+    parted -s "$BASE" unit B print > "$TMPD/bparted.txt" 2>/dev/null || fail "读基镜像分区表失败"
+    BP1_OFF="$(awk '/^ 1 / {gsub("B","",$2); print $2}' "$TMPD/bparted.txt")"
+    BP1_SIZE="$(awk '/^ 1 / {gsub("B","",$4); print $4}' "$TMPD/bparted.txt")"
+    dd if="$BASE" of="$TMPD/bp1.img" bs=512 skip=$((BP1_OFF/512)) count=$((BP1_SIZE/512)) status=none
+    B2_UUID="$(p2_partuuid "$BASE")" || fail "解析基镜像 p2 PARTUUID 失败"
+    [[ "$B2_UUID" == "$P2_UUID" ]] \
+        && ok "p2 PARTUUID 与基镜像一致（$P2_UUID，GPT 未被动过）" \
+        || fail "p2 PARTUUID 变了（$B2_UUID → $P2_UUID），原厂 boot.scr 的 root= 会指空"
+    for f in boot.scr; do
+        A="$(debugfs -R "cat /$f" "$TMPD/bp1.img" 2>/dev/null | sha256sum | awk '{print $1}')"
+        B="$(debugfs -R "cat /$f" "$TMPD/p1.img"  2>/dev/null | sha256sum | awk '{print $1}')"
+        [[ -n "$A" && "$A" == "$B" ]] \
+            && ok "$f 与基镜像逐字节一致（官方引导脚本未被改）" \
+            || fail "$f 与基镜像不一致（引导脚本被改过，挂根契约失效）"
+    done
+    BK="$(debugfs -R 'ls -l /' "$TMPD/bp1.img" 2>/dev/null | awk '{print $NF}' | grep -m1 '^vmlinuz-')"
+    if [[ -n "${BK:-}" ]]; then
+        A="$(debugfs -R "cat /$BK" "$TMPD/bp1.img" 2>/dev/null | sha256sum | awk '{print $1}')"
+        B="$(debugfs -R "cat /$BK" "$TMPD/p1.img"  2>/dev/null | sha256sum | awk '{print $1}')"
+        [[ -n "$A" && "$A" == "$B" ]] \
+            && ok "内核 $BK 与基镜像逐字节一致（未替换）" \
+            || fail "内核与基镜像不一致"
+    fi
+    # DTB 必须不带 bootargs（带了就会覆盖 boot.scr 拼的 cmdline，614e0000 事故）
+    if dtc -I dtb -O dts "$DTB" 2>/dev/null | sed -n '/chosen {/,/};/p' | grep -q 'bootargs'; then
+        fail "DTB /chosen 带 bootargs（会覆盖引导器 cmdline → 挂根失败）"
+    fi
+    ok "DTB /chosen 无 bootargs（不覆盖引导器 cmdline）"
+else
+    echo "  · 未提供 BASE=<基镜像>，跳过与原厂契约的逐字节比对"
+fi
 
 echo
 echo "✓ 镜像自证全部通过"

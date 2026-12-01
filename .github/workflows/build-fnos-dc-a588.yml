@@ -149,7 +149,8 @@ jobs:
         run: |
           set -e
           IMG="$(ls out/*.img | head -1)"
-          sudo -E DTB=dist/rk3588-dc-a588.dtb UBOOT=uboot/dc-a588-first16m.bin \
+          sudo -E BASE=base/fnnas-base.img \
+                  DTB=dist/rk3588-dc-a588.dtb UBOOT=uboot/dc-a588-first16m.bin \
                bash tools/verify-image.sh "$IMG"
 
       - name: Show outputs

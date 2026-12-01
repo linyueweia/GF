@@ -215,7 +215,7 @@ node 'usb@fc000000' | grep -q 'dr_mode = "otg"' \
     || fail "usb@fc000000 不是 otg（OTG 口退化成纯 Host）"
 for a in fc400000 fcd00000; do
     node "usb@$a" | grep -q 'dr_mode = "host"' \
-        && ok "USB Host(f$a) dr_mode=host" || fail "usb@$a 未配 host"
+        && ok "USB Host($a) dr_mode=host" || fail "usb@$a 未配 host"
 done
 n=0
 for a in fc800000 fc840000 fc880000 fc8c0000; do
@@ -223,13 +223,20 @@ for a in fc800000 fc840000 fc880000 fc8c0000; do
 done
 [[ "$n" -eq 4 ]] && ok "USB2.0 EHCI/OHCI 四控制器全开（4 个 2.0 座子）" \
     || fail "USB2.0 控制器只开了 $n/4"
-# ④ 串口：调试 ttyS2 + 三路对外的 ttyS0/S3/S7；uart8(蓝牙)/uart9(4G) 厂商真件均关
+# ④ 串口：调试 ttyS2 + 三路对外的 ttyS0/S3/S7；uart8 = 蓝牙（serdev），uart9 关
 for a in feb50000 feb60000 feba0000 fd890000; do
     node "serial@$a" | grep -q 'status = "okay"' || fail "serial@$a 未开（少一路串口）"
 done
 ok "串口 ttyS2/ttyS3/ttyS7/ttyS0 全开"
-node 'serial@febb0000' | grep -q 'status = "disabled"' \
-    && ok "uart8 保持关闭（厂商蓝牙 platdata 件不在本树）" || fail "uart8 被打开（白占 BT 四线）"
+# 蓝牙：uart8 必须开 + 必须挂着 serdev 的 bcm43752 节点（否则 hci_bcm 无从 probe）
+BT_NODE="$(node 'serial@febb0000')"
+echo "$BT_NODE" | grep -q 'status = "okay"' \
+    && ok "uart8 打开（蓝牙，ttyS8）" || fail "uart8 未开（蓝牙起不来）"
+echo "$BT_NODE" | grep -q 'brcm,bcm43752-bt' \
+    && ok "uart8 子节点 = brcm,bcm43752-bt（hci_bcm serdev 可 match）" \
+    || fail "uart8 缺 brcm,bcm43752-bt 子节点（BT 核不会启动）"
+echo "$BT_NODE" | grep -q 'shutdown-gpios' \
+    && ok "BT_REG_ON(shutdown-gpios) 在位" || fail "BT 缺 shutdown-gpios（BT_REG_ON 不会拉高）"
 node 'serial@febc0000' | grep -q 'status = "disabled"' \
     && ok "uart9 保持关闭（厂商真件同款；4G 走 USB 不走 UART）" || fail "uart9 被打开（与厂商真件不符）"
 # ⑤ 存储 / 扩展

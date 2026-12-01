@@ -52,6 +52,18 @@ for pat in 'libmali*' 'librknn*' 'librga*' 'librockchip_mpp*'; do
     n="$(find "$WORK" -name "$pat" 2>/dev/null | wc -l | tr -d ' ')"
     echo "      $pat ×$n"
 done
+# 蓝牙链路前提：hci_bcm 模块 + BCM43752 固件（DTB 里 uart8 挂 brcm,bcm43752-bt）
+HCI="$(find "$WORK" -name 'hci_bcm.ko*' 2>/dev/null | wc -l | tr -d ' ')"
+echo "      hci_bcm.ko ×$HCI"
+if [[ "$HCI" = 0 ]]; then
+    echo "::warning::镜像里没有 hci_bcm.ko —— uart8 的 bcm43752 节点不会 probe，蓝牙不可用（内核需 BT_HCIUART_BCM）"
+fi
+HCD="$(find "$WORK" -path '*/firmware/brcm/*' \( -iname '*4375*' -o -iname 'BCM43752*' \) 2>/dev/null | head -3)"
+if [[ -n "$HCD" ]]; then
+    echo "$HCD" | sed "s#$WORK##" | sed 's/^/      BT-FW /'
+else
+    echo "::warning::rootfs 里没有 BCM4375/43752 的 .hcd 固件 —— 蓝牙能上电但加载不了 patchram"
+fi
 
 FOUND=0
 for ko in rkgpu_bifrost_csf.ko rknpu.ko rk_vcodec.ko rga3.ko; do

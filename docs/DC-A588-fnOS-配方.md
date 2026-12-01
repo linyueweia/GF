@@ -60,7 +60,7 @@ GPT：p1 BOOT ext4 @LBA65536 380MiB / p2 rootfs；uboot 区 = RKNS@0x8000 + FIT@
 | 4 | GPU/NPU/媒体 | vendor 6.1 节点 | vngpu 全家桶 | 飞牛模块 of_match |
 | 5 | WiFi AP6275P | PCIe l0 + PERST GPIO1_B4 + skip-scan-in-resume | 同，保留 | 实机 WiFi 正常 |
 | 6 | EEE | eee-broken-1000t | 同，保留（并入 mdio0 phy@1） | RTL8211F 静默丢包 |
-| 7 | 蓝牙 | wireless-bluetooth + uart8 | **不移植** | 驱动不在本树；NAS 不用 |
+| 7 | 蓝牙 | wireless-bluetooth + bluetooth-platdata | uart8 + serdev `brcm,bcm43752-bt` | 厂商驱动不在本树，用主线 hci_bcm 等价物；三根控制脚与真件逐字一致 |
 | 8 | IR | pwm11 remotectl | **不移植** | remotectl 是 Android BSP 厂商驱动 |
 | 9 | LCD/MIPI/触摸/摄像头 | 大量厂商节点 | 不移植 | 本板无屏无摄像头 |
 | 10 | 音频 | rockchip,multicodecs-card（厂商驱动） | 主线 simple-audio-card + es8328 | 主线驱动匹配 everest,es8328 |
@@ -143,7 +143,7 @@ loop 节点竞态）留下的自造路径。既然 hk 的 losetup + mount 在 ru
 | 规格书条目 | 落到哪个节点 | 状态 | 备注 |
 |---|---|---|---|
 | 双千兆 RJ45 | `ethernet@fe1b0000`(GMAC0) + `pcie2x1l1`(RTL8111) | 开 | 板上第二个口走 PCIe 网卡 |
-| WiFi6 + BT5.0（AP6275P） | `pcie2x1l0` + PERST#=GPIO1_B4 + WL_REG_ON=GPIO0_C4 | 开 / BT 关 | BT 走 uart8，厂商驱动不在本树 |
+| WiFi6 + BT5.0（AP6275P） | `pcie2x1l0` + PERST#=GPIO1_B4 + WL_REG_ON=GPIO0_C4；BT：uart8 + `brcm,bcm43752-bt` | 开 | BT 控制脚 BT_REG_ON=GPIO0_C6 / HOST_WAKE_BT=GPIO0_C5 / BT_WAKE_HOST=GPIO0_PA0 |
 | USB 5×Host + 1×OTG | fc400000/fcd00000 host、fc000000 otg、EHCI/OHCI×2 | 开 | 厂商真件同款 |
 | SATA3.0 | `sata@fe210000` | 开 | |
 | eMMC / TF | `mmc@fe2e0000` / `mmc@fe2c0000` | 开 | hs400es / sdr104 |

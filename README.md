@@ -46,9 +46,9 @@
 | HDMI 入 | hdmi_receiver okay + det GPIO2_13 | 出厂 okay |
 | eMMC/TF | hs400es / sdr104 | 出厂参数 |
 | USB | `usb@fc000000` **otg**（OTG/刷机口）+ `fc400000`/`fcd00000` host + 2 组 EHCI/OHCI | 厂商真件 usbdrd3_0=otg、usbdrd3_1/usbhost3_0=host；官方 T6 同为 otg |
-| 串口 | uart0/2/3/7 okay（ttyS0/S2/S3/S7），uart8(蓝牙)/uart9(4G) 关 | 厂商真件同款；console=ttyS2,1500000 |
+| 串口 | uart0/2/3/7 okay（ttyS0/S2/S3/S7），uart8 = 蓝牙（ttyS8），uart9(4G) 关 | 厂商真件同款；console=ttyS2,1500000 |
 | RTC/音频/CAN/4G 供电 | hym8563 / es8388(主线 simple-card) / can0 / vcc-3v8-4g | 出厂 okay |
-| 蓝牙 | **不移植**（bluetooth-platdata 驱动不在本树；NAS 不用） | 裁定 |
+| 蓝牙 | uart8 + serdev `brcm,bcm43752-bt`（hci_bcm 主线驱动）+ BT_REG_ON=GPIO0_C6 / HOST_WAKE_BT=GPIO0_C5 / BT_WAKE_HOST=GPIO0_PA0 | 厂商用 bluetooth-platdata（不在本树），走主线等价物；内核 `BT_HCIUART_BCM=y` |
 | IR 遥控 | **不移植**（remotectl 是 Android BSP 厂商驱动，本树没有） | 已知边界 |
 | LCD/MIPI/触摸/摄像头 | 不移植（本板无屏） | 裁定 |
 
