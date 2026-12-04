@@ -110,7 +110,7 @@ if debugfs -R 'stat /board.json' "$TMPD/p1.img" >/dev/null 2>&1; then
         || fail "board.json 读出失败"
     python3 "$(dirname "$0")/board-json-check.py" "$TMPD/board.json.in-img" \
         || fail "镜像内 board.json 判据未通过"
-    ok "board.json = DC-A588 版（model + work LED，fan=[]）"
+    ok "board.json = DC-A588 版（model + work LED + CPU-FAN 16℃起转/42℃全速）"
 else
     echo "  · p1 无 board.json（跳过）"
 fi
@@ -147,7 +147,7 @@ mount "${LOOP}p2" "$ROOT_MNT" || fail "挂载 rootfs 失败"
 ok "p2 = $(lsblk -no FSTYPE "${LOOP}p2")，已挂载"
 
 # 5.1 必然失败的服务必须真 masked
-for u in nut-monitor nut-server exim4 pwm-fancontrol; do
+for u in nut-monitor nut-server exim4; do
     found=0
     for d in "$ROOT_MNT/etc/systemd/system" "$ROOT_MNT/usr/lib/systemd/system" "$ROOT_MNT/lib/systemd/system"; do
         [[ -e "$d/$u.service" || -f "$ROOT_MNT/etc/init.d/$u" ]] && found=1
@@ -158,7 +158,26 @@ for u in nut-monitor nut-server exim4 pwm-fancontrol; do
             && ok "自证 $u.service 已 mask" || fail "$u.service 未真正 masked"
     fi
 done
-ok "nut/exim4/pwm-fancontrol 全部真 masked（pwm-fancontrol 是 DC-A588 板级裁定：无风扇硬件）"
+ok "nut-monitor/nut-server/exim4 全部真 masked"
+
+# 5.1b pwm-fancontrol 相反：必须**在位且启用**（12V 风扇调速唯一入口）
+if [[ ! -f "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service" && \
+      ! -f "$ROOT_MNT/usr/lib/systemd/system/pwm-fancontrol.service" && \
+      ! -f "$ROOT_MNT/lib/systemd/system/pwm-fancontrol.service" ]]; then
+    fail "镜像缺 pwm-fancontrol.service（12V 风扇无人调速，pwm-fan 停在满速 255）"
+fi
+if [[ -L "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service" ]] \
+   && [[ "$(readlink "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service")" == "/dev/null" ]]; then
+    fail "pwm-fancontrol.service 被 mask（原厂调速链路被切断）"
+fi
+[[ -L "$ROOT_MNT/etc/systemd/system/sysinit.target.wants/pwm-fancontrol.service" ]] \
+    || fail "pwm-fancontrol.service 未 enable（sysinit.target.wants 缺链）"
+[[ -x "$ROOT_MNT/usr/trim/bin/pwm-fancontrol.sh" ]] \
+    || fail "缺 /usr/trim/bin/pwm-fancontrol.sh（原厂调速脚本）"
+# 旧的自建调速件必须已从镜像里消失（否则两套抢 pwm1）
+[[ -e "$ROOT_MNT/etc/systemd/system/dc-a588-fan.service" ]] \
+    && fail "镜像里仍有旧自建 dc-a588-fan.service（会与原厂 pwm-fancontrol 抢 pwm1）"
+ok "pwm-fancontrol 在位且启用（board.json fan 段 → 16℃起转 / 42℃全速）"
 
 # 5.2 MAC 稳定件
 [[ -x "$ROOT_MNT/usr/local/sbin/dc-a588-set-mac.sh" ]] || fail "缺 dc-a588-set-mac.sh"

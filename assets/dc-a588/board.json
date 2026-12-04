@@ -10,5 +10,17 @@
       "trigger": "heartbeat"
     }
   ],
-  "fan": []
+  "fan": [
+    {
+      "name": "CPU-FAN",
+      "tsysfs": "/sys/class/thermal/thermal_zone0/temp",
+      "fsysfs": "/sys/devices/platform/pwm-fan/hwmon/hwmon0/pwm1",
+      "start_speed": 100,
+      "start_temp": 45,
+      "max_speed": 255,
+      "temp_div": 350,
+      "verbose": false,
+      "note": "16C 起转 / 42C 全速：原厂 fancontrol 满速点固定在感知温度 120C，故用 -d 350 把真实 16..42C 映射到 45..120C；start_speed 100 保证起转不堵转"
+    }
+  ]
 }

@@ -10,12 +10,16 @@
 #
 # DC-A588 与 H88K 的判据差异：
 #   - model.id = dcztl,dc-a588
-#   - led：板上只有一颗 work LED（GPIO3_B7，DTB heartbeat 触发）
-#   - fan：本板**有**风扇（2026-12-04 实机确认），但风扇由板级 DTS 的
-#     pwm-fan(pwm3) + vcc5v0-fan(GPIO4_A5) 和本仓 dc-a588-fan.service 直接控制，
-#     不交给 fnOS 面板的 fan 段（该段 schema 在官方件里未出现，乱填有风险）⇒
-#     fan 段保持空数组；pwm-fancontrol.service 仍在 OS 层 mask（装配 3.6 自证），
-#     空数组与 mask 双保险——若官方底座行为变化，装配会 fail 提醒复查。
+#   - led：板上只有一颗 work LED（GPIO4_B0，DTB heartbeat 触发）
+#   - fan：本板**有**风扇（2026-12-04 实机确认），交给 fnOS 原厂
+#     pwm-fancontrol.service（/usr/trim/bin/pwm-fancontrol.sh 读本段 →
+#     /usr/sbin/fancontrol 写 pwm1）调，所以 fan 段**必须有且只有一项**。
+#     曲线要求：16℃ 起转、42℃ 全速（用户指定）。
+#     原厂 fancontrol 的满速点固定在「感知温度 120℃」，感知温度 = 原始毫℃ / temp_div，
+#     因此 temp_div=350 把真实 16..42℃ 映射成感知 45..120℃（45 即 start_temp），
+#     start_speed=100 保证起转不堵转。实测（假温度源）：
+#       14℃→0、16℃→100、20℃→124、25℃→153、35℃→213、40℃→242、42℃→255。
+#     ⇒ 曲线参数被钉死在此处，改一个数就必须同步改本判据与配方文档。
 #
 # 用法:
 #   python3 tools/board-json-check.py <board.json> [--quiet]
@@ -26,6 +30,18 @@ import sys
 
 REQUIRED_LED = ("work",)
 REQUIRED_MODEL_ID = "dcztl,dc-a588"
+
+# 风扇曲线参数（单一真源）：原厂 fancontrol 满速点 = 感知温度 120℃，
+# 感知温度 = 原始毫℃ / temp_div ⇒ 350 使 16000/350≈45.7 起、42000/350=120 满速。
+# start_speed=100：16℃ 时的起始占空比（约 39%），再低部分 12V 风扇会堵转。
+FAN_REQUIRED = {
+    "tsysfs": "/sys/class/thermal/thermal_zone0/temp",
+    "fsysfs": "/sys/devices/platform/pwm-fan/hwmon/hwmon0/pwm1",
+    "start_speed": 100,
+    "start_temp": 45,
+    "max_speed": 255,
+    "temp_div": 350,
+}
 
 
 def main(argv):
@@ -71,13 +87,21 @@ def main(argv):
             if isinstance(e, dict) and e.get("sysfs") in REQUIRED_LED:
                 req(bool(e.get("name")), "led %s 缺 name" % e.get("sysfs"))
 
-    # --- fan（本板无风扇硬件 → 空数组；服务已在 OS 层 mask）--------------
+    # --- fan（原厂 pwm-fancontrol 读本段调速，16℃ 起转 / 42℃ 全速）--------
     fan = d.get("fan")
-    req(isinstance(fan, list),
-        "fan 应为数组（本板风扇走板级 pwm-fan + dc-a588-fan.service，此段固定 []）")
-    if isinstance(fan, list):
-        if len(fan) != 0:
-            req(False, "fan 段必须为空数组（风扇由板级 pwm-fan 直接控制，实际 %d 项）" % len(fan))
+    req(isinstance(fan, list), "fan 应为数组（原厂 pwm-fancontrol 逐项读）")
+    if not isinstance(fan, list):
+        fan = []
+    req(len(fan) == 1, "fan 应有且只有 1 项（本板一路 12V 风扇），实际 %d 项" % len(fan))
+    if len(fan) == 1 and isinstance(fan[0], dict):
+        f0 = fan[0]
+        req(bool(f0.get("name")), "fan[0].name 不能为空")
+        for k, want in FAN_REQUIRED.items():
+            req(f0.get(k) == want,
+                "fan[0].%s 应为 %r（实际 %r）—— 曲线靠它成立，改动请同步判据/文档"
+                % (k, want, f0.get(k)))
+    elif len(fan) == 1:
+        req(False, "fan[0] 应为对象")
 
     if errs:
         for e in errs:
@@ -86,7 +110,7 @@ def main(argv):
         return 1
 
     if not quiet:
-        print("  ✓ board.json 判据通过: model=%s led=%d fan=0（风扇由板级件控制，面板段留空）"
+        print("  ✓ board.json 判据通过: model=%s led=%d fan=1（CPU-FAN 16℃起转/42℃全速）"
               % (model["id"], len(led)))
     return 0
 

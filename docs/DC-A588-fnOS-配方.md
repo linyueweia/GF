@@ -115,8 +115,8 @@ hk 配方里四件 OS/板级层的东西，GF 全部按 hk 模式移植（判定
 
 | # | 件 | hk（H88K） | GF（DC-A588） | 依据 |
 |---|---|---|---|---|
-| 1 | board.json | assets/h88k（2 LED + 1 fan） | assets/dc-a588（1 work LED + fan:[]） | 板上只有一颗 work LED，实机确证接 **GPIO4_B0**；风扇（5V+12V）由板级 pwm-fan/vcc5v0-fan 直接控制，不走面板 fan 段 |
-| 2 | mask 服务 | nut-monitor/nut-server/exim4 | 同款三条 + **pwm-fancontrol** | 基础镜像本无 pwm-fancontrol（已 find 确认）；保留 mask 纯防御：防上游旧式风扇控制与板级 pwm-fan 抢 pwm1 |
+| 1 | board.json | assets/h88k（2 LED + 1 fan） | assets/dc-a588（1 work LED + **1 fan**） | 板上只有一颗 work LED，实机确证接 **GPIO4_B0**；12V 风扇（pwm3/pwm-fan）交给**原厂** pwm-fancontrol 调速，曲线 **16℃ 起转 / 42℃ 全速**，靠 `temp_div=350` 把真实 16..42℃ 映射到 fancontrol 的 45..120℃ 感知区间（原厂满速点固定 120℃）；5V 风扇由 vcc5v0-fan 常开 |
+| 2 | mask 服务 | nut-monitor/nut-server/exim4 | 同款三条（**不含 pwm-fancontrol**） | 早期误判"基础镜像无 pwm-fancontrol"并 mask 了它，导致 fan 段写了也没人调、风扇停在 probe 默认满速；2026-12-04 实机确认该 unit 是官方件（WantedBy=sysinit.target），改为**必须启用**并加自证 |
 | 3 | MAC 稳定件 | h88k-set-mac（r8169×2 + GMAC 无出厂 MAC） | dc-a588-set-mac（r8169 + dwmac_rk） | 真件 DTB ethernet@fe1b0000 无 mac-address 属性，与 hk 教训同源 |
 | 4 | NPU 钉死件 | 钉 NPU_CORE_0（官方 T6 DTB 只开 core0） | 钉 **NPU_CORE_ALL**（本仓 DTB 三核全开） | rknnlite 默认 AUTO 随机选核；两板 DTB 意图不同故钉值不同 |
 
