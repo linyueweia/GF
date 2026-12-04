@@ -10,8 +10,10 @@
 #     （u-boot fdt_fixup_memory 注入）、GPU = rk3588-mali-csf + arm,mali-valhall
 #     两串（与官方 T6 逐字一致；bifrost / valhall-csf 会被 panfrost / panthor 抢）、
 #     厂商媒体模块 of_match = mpp-service / rkv-decoder-v2 / rknpu 等
-#   · WiFi AP6275P 走 PCIe（pcie2x1l0@fe170000 + PERST#=GPIO1_B4
-#     + rockchip,skip-scan-in-resume）
+#   · WiFi AP6275P **本树关闭**（pcie2x1l0 + WL_REG_ON 均 disabled；主线 brcmfmac
+#     与该芯片固件握手失败，2026-12-04 实机取证）
+#   · 面板灯 = GPIO4_B0 / 5V 风扇 = vcc5v0-fan(GPIO4_A5) / 12V 风扇 = pwm3(GPIO3_A2)
+#   · USB2 PHY 的 phy-supply 必须指向常开 5V 轨（不得指向已 disabled 的 vcc5v0-host）
 #   · PMIC rk806 + system-power-controller（poweroff 真断电）
 #   · 千兆口 EEE：eee-broken-1000t（RTL8211F + stmmac 静默丢包，H88K 实机踩过）
 #==========================================================================
@@ -57,17 +59,22 @@ else
     ok "无 fiq-debugger（官方飞牛树口径）"
 fi
 
-# ---------- ④ WiFi AP6275P（PCIe 链路）----------
+# ---------- ④ WiFi AP6275P：本树不启用（2026-12-04 决定，实机取证）----------
+# 主线 brcmfmac 与 BCM43752a2 的固件握手过不去（FW failed to initialize），
+# 芯片能枚举但 dongle 起不来。既然本树不用 WiFi，就把整条链路关掉。
 PCIE_WIFI="$(node 'pcie@fe170000')"
 if [[ -n "$PCIE_WIFI" ]]; then
-    echo "$PCIE_WIFI" | grep -q 'status = "okay"' && ok "pcie2x1l0@fe170000 okay（WiFi PCIe 宿主）" \
-        || fail "pcie2x1l0@fe170000 未 okay（WiFi 网卡不会出现）"
-    echo "$PCIE_WIFI" | grep -q 'skip-scan-in-resume' && ok "skip-scan-in-resume 在位" \
-        || fail "缺 rockchip,skip-scan-in-resume"
-    echo "$PCIE_WIFI" | grep -q 'reset-gpios' && ok "PERST# 复位脚在位" \
-        || fail "pcie2x1l0 缺 reset-gpios（卡不枚举）"
+    echo "$PCIE_WIFI" | grep -q 'status = "disabled"' \
+        && ok "pcie2x1l0@fe170000 disabled（WiFi 关闭：主线固件握手失败，见 README）" \
+        || fail "pcie2x1l0@fe170000 未 disabled（会枚举 43752 并每次开机刷 FW init 失败）"
 else
-    fail "缺 pcie@fe170000 节点（WiFi PCIe 宿主）"
+    ok "无 pcie@fe170000 节点（WiFi 已整体移除）"
+fi
+WL="$(node 'wifi-wl-reg-on')"
+if [[ -n "$WL" ]]; then
+    echo "$WL" | grep -q 'status = "disabled"' \
+        && ok "WL_REG_ON(GPIO0_C4) disabled（脚已释放，不再给不用的模组供电）" \
+        || fail "wifi-wl-reg-on 未 disabled（仍给不使用的模组供电，白占 GPIO0_C4）"
 fi
 
 # ---------- ⑤ GPU / NPU / 媒体：飞牛厂商模块 of_match 口径 ----------
@@ -197,14 +204,10 @@ fi
 
 # ---------- ⑫ 规格书（DC-A588-V04）接口逐项对账 ----------
 # 每一条都写清"规格书怎么要求 → 落到哪个节点"，红一条就是板上少一个功能。
-# ① WiFi：AP6275P = PCIe 版，需要 PERST# + WL_REG_ON 两路都到位
-node 'pcie@fe170000' | grep -q 'status = "okay"' \
-    && ok "WiFi 宿主 pcie2x1l0(fe170000) okay" || fail "pcie2x1l0 未开（WiFi 无宿主）"
-node 'wifi-wl-reg-on' | grep -q 'regulator-always-on' \
-    && ok "WL_REG_ON(GPIO0_C4) 有 always-on 供电节点" \
-    || fail "缺 WL_REG_ON 供电（模组断电，PCIe 扫不到 43752，无 wlan0）"
-node 'wifi-wl-reg-on' | grep -q 'gpio = <0x[0-9a-f]* 0x14' \
-    && ok "WL_REG_ON 绑在 GPIO0 第 20 脚（RK_PC4）" || true
+# ① WiFi：本树不支持 —— 必须整条链路关闭（详见 ④）
+node 'pcie@fe170000' | grep -q 'status = "disabled"' \
+    && ok "WiFi 宿主 pcie2x1l0 关闭（本树不用 WiFi；要 WiFi 请刷 GG 线固件）" \
+    || fail "pcie2x1l0 被打开（本树没有可用固件，只会刷报错）"
 # ② 双千兆：板载 GMAC0 + PCIe 上的 RTL8111
 node 'ethernet@fe1b0000' | grep -q 'status = "okay"' \
     && ok "板载千兆 gmac0 okay" || fail "gmac0 未开（少一个网口）"
@@ -250,7 +253,39 @@ node 'can@fea50000' | grep -q 'status = "okay"' && ok "CAN0 okay" || fail "CAN0 
 node 'pcie@fe190000' | grep -q 'status = "disabled"' \
     && ok "mini-PCIe 4G lane(fe190000) 关闭（与厂商真件一致）" || true
 
-# ---------- ⑬ 挂根/控制台复合门禁 ----------
+# ---------- ⑬ 指示灯 / 风扇 / USB 供电（2026-12-04 实机逐项取证）----------
+# 这三件事共用几颗 GPIO，且历史上互相踩：
+#   · 面板灯与 vcc5v0-host 抢 GPIO4_B0 —— 灯常亮、心跳无效
+#   · PHY 的 phy-supply 指到 disabled 的 vcc5v0_host —— 四个 USB2 PHY 全
+#     -EPROBE_DEFER，所有 USB 口失效（插盘不识别，但灯和风扇都正常）
+LED="$(node 'leds')"
+echo "$LED" | grep -qE 'gpios = <0x[0-9a-f]+ 0x08 ' \
+    && ok "面板灯 = GPIO4_B0 高有效（实机：拉低灯灭、拉高灯亮）" \
+    || fail "面板灯不在 GPIO4_B0（心跳会闪一颗没人看的灯，面板长期常亮）"
+echo "$LED" | grep -qE 'gpios = <0x[0-9a-f]+ 0x0f ' \
+    && fail "面板灯指向 pin15 = GPIO3_B7（那是 GT911 触摸屏 reset 脚）" \
+    || ok "面板灯未指向 GPIO3_B7（触摸 reset 脚，i2c5 在本树 disabled）"
+echo "$LED" | grep -q 'linux,default-trigger = "heartbeat"' \
+    && ok "面板灯触发器 = heartbeat（实机 brightness 在 0/1 跳）" \
+    || fail "面板灯缺 heartbeat 触发器"
+
+node 'vcc5v0-host' | grep -q 'status = "disabled"' \
+    && ok "vcc5v0-host disabled（GPIO4_B0 是灯，不能当 USB 5V 使能）" \
+    || fail "vcc5v0-host 被启用（与面板灯抢同一颗脚，灯会常亮）"
+
+n=$(grep -c 'phy-supply' "$DTS" || true)
+[[ "$n" -ge 4 ]] && ok "USB2 PHY 四个口都挂 phy-supply（$n 处，指向常开 5V 轨）" \
+    || fail "USB2 PHY 的 phy-supply 只有 $n 处（PHY 拿不到 regulator ⇒ 所有 USB 口失效）"
+
+node 'vcc5v0-fan' | grep -q 'regulator-always-on' \
+    && ok "5V 风扇供电 vcc5v0-fan 常开（GPIO4_A5）" \
+    || fail "缺 vcc5v0-fan（5V 风扇不转）"
+node 'pwm-fan' | grep -q 'compatible = "pwm-fan"' \
+    && ok "12V 风扇 pwm-fan 节点在位" || fail "缺 pwm-fan（12V 风扇无调速）"
+node 'pwm@fd8b0030' | grep -q 'status = "okay"' \
+    && ok "pwm3 okay（12V 风扇调速通道）" || fail "pwm3 未开（12V 风扇不转）"
+
+# ---------- ⑭ 挂根/控制台复合门禁 ----------
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [[ -f "$SCRIPT_DIR/console-rootfs-gate.py" ]]; then
     if python3 "$SCRIPT_DIR/console-rootfs-gate.py" "$DTB" >/dev/null 2>&1; then
