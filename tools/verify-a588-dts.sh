@@ -12,7 +12,7 @@
 #     厂商媒体模块 of_match = mpp-service / rkv-decoder-v2 / rknpu 等
 #   · WiFi AP6275P **本树关闭**（pcie2x1l0 + WL_REG_ON 均 disabled；主线 brcmfmac
 #     与该芯片固件握手失败，2026-12-04 实机取证）
-#   · 面板灯 = GPIO4_B0 / 5V 风扇 = vcc5v0-fan(GPIO4_A5) / 12V 风扇 = pwm3(GPIO3_A2)
+#   · 面板灯 = GPIO4_B0 / 5V 风扇 = vcc5v0-fan(GPIO4_A5) / 12V 风扇 = pwm3(GPIO3_B2)
 #   · USB2 PHY 的 phy-supply 必须指向常开 5V 轨（不得指向已 disabled 的 vcc5v0-host）
 #   · PMIC rk806 + system-power-controller（poweroff 真断电）
 #   · 千兆口 EEE：eee-broken-1000t（RTL8211F + stmmac 静默丢包，H88K 实机踩过）

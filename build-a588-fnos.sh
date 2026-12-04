@@ -175,7 +175,7 @@ echo "==== 3.7) OS 层修复（挂 p2 rootfs —— hk 3.6/3.6b 同款）===="
 #                             从不命中，systemd-sysv-generator 生成后启动即 failed
 # DC-A588 板级裁定：
 #   · 本板**有**风扇（2026-12-04 实机确认）：5V 风扇由 vcc5v0-fan(GPIO4_A5) 常开供电，
-#     12V 风扇走 pwm3(GPIO3_A2) + pwm-fan 调速，两者都在本仓板级 DTS 里。
+#     12V 风扇走 pwm3(GPIO3_B2) + pwm-fan 调速，两者都在本仓板级 DTS 里。
 #   · 12V 转速交给 fnOS 原厂 pwm-fancontrol.service（读 /boot/board.json 的 fan 段 →
 #     /usr/sbin/fancontrol 写 pwm1），曲线由 board.json 决定：16℃ 起转、42℃ 全速。
 #     该 unit 是官方件，**不能 mask**——mask 了风扇就没人调速（pwm-fan probe 后
@@ -274,7 +274,7 @@ ok "已装 NPU 钉死件（rknnlite 默认 core_mask AUTO→ALL 三核并行；�
 
 # 3.7b-2 风扇：只保留原厂链路，不再装任何自建调速件（2026-12-04 实机验证）
 #   · 5V 风扇：vcc5v0-fan(GPIO4_A5) 由板级 DTS 常开，无需用户态干预；
-#   · 12V 风扇：pwm3(GPIO3_A2) → pwm-fan，由 pwm-fancontrol.service 读 board.json 调速。
+#   · 12V 风扇：pwm3(GPIO3_B2) → pwm-fan，由 pwm-fancontrol.service 读 board.json 调速。
 #   · 曲线：16℃ 起转（pwm 100）、42℃ 全速（pwm 255），中间线性。
 #     实现靠 temp_div=350 把真实 16..42℃ 映射到原厂 fancontrol 的 45..120℃ 感知区间
 #     （详见 assets/dc-a588/board.json 的 note 与 tools/board-json-check.py）。

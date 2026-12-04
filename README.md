@@ -61,7 +61,7 @@
 | 串口 | uart0/2/3/7 okay（ttyS0/S2/S3/S7），uart8 = 蓝牙（ttyS8），uart9(4G) 关 | 厂商真件同款；console=ttyS2,1500000 |
 | RTC/音频/CAN/4G 供电 | hym8563 / es8388(主线 simple-card) / can0 / vcc-3v8-4g | 出厂 okay |
 | 蓝牙 | uart8 + serdev `brcm,bcm43752-bt`（hci_bcm 主线驱动）+ BT_REG_ON=GPIO0_C6 / HOST_WAKE_BT=GPIO0_C5 / BT_WAKE_HOST=GPIO0_PA0 | 厂商用 bluetooth-platdata（不在本树），走主线等价物；内核 `BT_HCIUART_BCM=y` |
-| 面板灯 / 风扇 | work LED = GPIO4_B0（heartbeat）；12V 风扇 = pwm3(GPIO3_A2)+pwm-fan，由**原厂** `pwm-fancontrol.service` 读 `/boot/board.json` 的 fan 段调速 —— **16℃ 起转 / 42℃ 全速**（`temp_div=350` 把真实 16..42℃ 映射到 fancontrol 的 45..120℃ 感知区间）；5V 风扇 = vcc5v0-fan(GPIO4_A5) 常开 | 2026-12-04 实机逐项取证：灯在 0/1 跳、pwm1 随假温度源实测 16℃→100 / 25℃→153 / 42℃→255 |
+| 面板灯 / 风扇 | work LED = GPIO4_B0（heartbeat）；12V 风扇 = pwm3(GPIO3_B2)+pwm-fan，由**原厂** `pwm-fancontrol.service` 读 `/boot/board.json` 的 fan 段调速 —— **16℃ 起转 / 42℃ 全速**（`temp_div=350` 把真实 16..42℃ 映射到 fancontrol 的 45..120℃ 感知区间）；5V 风扇 = vcc5v0-fan(GPIO4_A5) 常开 | 2026-12-04 实机逐项取证：灯在 0/1 跳、pwm1 随假温度源实测 16℃→100 / 25℃→153 / 42℃→255 |
 | IR 遥控 | **不移植**（remotectl 是 Android BSP 厂商驱动，本树没有） | 已知边界 |
 | LCD/MIPI/触摸/摄像头 | 不移植（本板无屏） | 裁定 |
 
