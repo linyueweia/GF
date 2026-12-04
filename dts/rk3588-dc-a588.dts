@@ -25,8 +25,10 @@
  *   · 蓝牙走主线等价物：uart8 + serdev "brcm,bcm43752-bt"（hci_bcm），
  *     BT_REG_ON=GPIO0_C6 / HOST_WAKE_BT=GPIO0_C5 / BT_WAKE_HOST=GPIO0_PA0；
  *     厂商的 bluetooth-platdata 不在本树，故不移植它
- *   · WiFi 的 WL_REG_ON 改用 always-on regulator-fixed 上电
- *     （厂商靠 rfkill-wlan 驱动拉高，该驱动不在本树）
+ *   · WiFi（AP6275P / BCM43752）**整体关闭** —— pcie2x1l0 + WL_REG_ON 均 disabled。
+ *     原因见文件末尾 &pcie2x1l0 的取证注释：主线 brcmfmac 与这颗芯片的固件
+ *     握手失败（FW failed to initialize），本树不再支持 WiFi；GG 线走 vendor
+ *     6.1 内核+厂商固件才正常
  *   · USB OTG 口(fc000000) 写 dr_mode="otg"：厂商真件与官方 T6 同为 otg
  *   · IR（pwm11 remotectl）不移植 —— remotectl 是 Android BSP 厂商驱动，
  *     unifreq 树没有；NAS 不用遥控
@@ -158,7 +160,12 @@
 	leds: leds {
 		compatible = "gpio-leds";
 		work_led: work {
-			gpios = <&gpio3 RK_PB7 GPIO_ACTIVE_HIGH>;
+			/* 面板指示灯实物接在 GPIO4_B0（厂商 rk3588-ztl-a588.dts 同此脚）。
+			 * 原写成 gpio3 RK_PB7 是 GT911 触摸屏 reset 脚，灯根本不在这颗脚上，
+			 * 导致 heartbeat 一直在闪一颗不存在的灯、面板长期常亮。
+			 * 该脚同时被 vcc5v0_host 占用且恒高，那个节点已改为 disabled。
+			 */
+			gpios = <&gpio4 RK_PB0 GPIO_ACTIVE_HIGH>;
 			linux,default-trigger = "heartbeat";
 		};
 	};
@@ -202,6 +209,10 @@
 		vin-supply = <&vcc5v0_usbdcin>;
 	};
 
+	/* GPIO4_B0 是面板指示灯，不是 USB 5V 使能。厂商 rk3588-ztl-a588.dts 里
+	 * 该节点就是 status = "disabled"，全树无任何引用；照抄 RK3588 EVB 的
+	 * USB 供电块会把这颗脚长期拉高，导致指示灯常亮、心跳无效。
+	 */
 	vcc5v0_host: vcc5v0-host {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_host";
@@ -214,6 +225,37 @@
 		vin-supply = <&vcc5v0_usb>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&vcc5v0_host_en>;
+		status = "disabled";
+	};
+
+	/* 5V 风扇供电使能：GPIO4_A5，高有效。厂商同名节点 vcc5v0-fan，
+	 * boot-on + always-on，开机即供电，风扇直接起转。
+	 */
+	vcc5v0_fan: vcc5v0-fan {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_fan";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-boot-on;
+		regulator-always-on;
+		enable-active-high;
+		gpio = <&gpio4 RK_PA5 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+
+	/* 12V 风扇：pwm3（GPIO3_A2）20kHz 调速。
+	 * cooling-levels 与厂商 rk3588-ztl-a588.dts 同值（0/50/100/150/200/255）。
+	 * 注意：厂商写的 `rockchip,temp-trips` 是 vendor 6.1 pwm-fan 私有扩展，
+	 * unifreq 6.18 主线 pwm-fan 不认（厂商自己的 05_fnOS_dc-a588.dtb 里也没有），
+	 * 写了只会被忽略、造成"有温控"的错觉 ⇒ 不写。转速由 dc-a588-fan.service
+	 * 开机写 pwm1 固定档；温度联动留给后续有实物 12V 风扇时再按 thermal 绑定。
+	 */
+	fan: pwm-fan {
+		compatible = "pwm-fan";
+		#cooling-cells = <2>;
+		pwms = <&pwm3 0 50000 0>;
+		cooling-levels = <0 50 100 150 200 255>;
+		status = "okay";
 	};
 
 	vcc_3v3_sd_s0: vcc-3v3-sd-s0 {
@@ -282,13 +324,14 @@
 	};
 
 	/* AP6275P 的 WL_REG_ON（厂商 DTS 里 WIFI,poweren_gpio）= GPIO0_C4。
-	 * 厂商固件由 wlan-platdata（wifi_chip_type = "ap6275p"）背后的
-	 * rfkill-wlan 驱动拉高；该驱动属于厂商平台件，不在 unifreq 6.18 树里，
-	 * 所以这里换成 always-on 的 regulator-fixed 上电。
 	 *
-	 * 不补的后果：模组 WiFi 核始终断电 → PCIe 总线上根本扫不到 43752
-	 * （lspci 没有 14e4:449d）→ brcmfmac 无从 probe → 没有 wlan0。
-	 * 这是"PCIe 宿主配对了但 WiFi 还是开不起来"的第一嫌疑点。 */
+	 * WiFi 已于 2026-12-04 整体关闭（见 &pcie2x1l0 的说明：主线 brcmfmac 与
+	 * 这颗芯片的固件握手过不去）。这里同步置 disabled，把 GPIO0_C4 释放回
+	 * 空闲状态，不再无意义地给一个不使用的模组供电。
+	 *
+	 * 注意：全树没有任何节点引用本 regulator（已 grep 自证），因此 disabled
+	 * 不会造成 -EPROBE_DEFER（USB PHY 那次踩的就是这个坑）。
+	 * 将来若要启用 WiFi，需同时把本节点与 &pcie2x1l0 改回 okay，并解决固件。 */
 	wifi_wl_reg_on: wifi-wl-reg-on {
 		compatible = "regulator-fixed";
 		regulator-name = "wifi_wl_reg_on";
@@ -298,6 +341,7 @@
 		regulator-always-on;
 		pinctrl-names = "default";
 		pinctrl-0 = <&wifi_poweren_gpio>;
+		status = "disabled";
 	};
 };
 
@@ -642,11 +686,23 @@
 };
 
 &pcie2x1l0 {
-	/* AP6275P WiFi（P = PCIe）：PERST# = GPIO1_B4；skip-scan-in-resume
-	 * 为 AP6275P 恢复扫描专用属性（出厂即有，实机 WiFi 正常） */
+	/* AP6275P WiFi（P = PCIe）：**本树不启用**（2026-12-04 决定）
+	 *
+	 * 实机取证：WiFi 核上电、PCIe Gen1 x1 链路 up、43752(14e4:449d) 能枚举，
+	 * 但 mainline brcmfmac 在固件握手阶段失败：
+	 *   brcmf_pcie_download_fw_nvram: FW failed to initialize
+	 *   brcmf_pcie_setup: Dongle setup failed
+	 * 这与上游已知问题一致（AP6275P/BCM43752a2 在主线 brcmfmac 上需要特定
+	 * 版本的厂商固件，通用 brcmfmac43752-pcie.bin 过不了握手）。
+	 * GG 仓库那套能正常用，是因为它跑 vendor 6.1 内核 + 厂商固件/驱动栈。
+	 *
+	 * 既然本树不用 WiFi，就整条链路关掉：PCIe 控制器不使能 → 芯片不枚举
+	 * → brcmfmac 不 probe，既没有 wlan0，也不会每次开机刷上述报错。
+	 * PERST# / skip-scan-in-resume 一并留着备查（节点 disabled 时全部无效）。
+	 */
 	reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_HIGH>;
 	rockchip,skip-scan-in-resume;
-	status = "okay";
+	status = "disabled";
 };
 
 &pcie2x1l1 {
@@ -655,6 +711,16 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&rtl8111_isolate>;
 	status = "okay";
+};
+
+/* 12V 风扇调速通道：pwm3 -> GPIO3_A2。
+ * 注意：rk3588.dtsi 里 pwm3 默认接的是 pwm3m0（GPIO0_D4），那颗脚在本板没接线，
+ * 必须显式切到 pwm3m1-pins，否则 PWM 打到空脚、风扇不转。厂商同此。
+ */
+&pwm3 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm3m1_pins>;
 };
 
 &pwm14 {
@@ -727,24 +793,32 @@
 	status = "okay";
 };
 
+/* USB2 PHY 的供电：必须挂一路「无 GPIO、常开」的 5V，不能挂 vcc5v0_host。
+ * 原因（2026-12-04 实机取证）：本板 vcc5v0_host 的 gpio 就是面板灯脚
+ * （GPIO4_B0），该节点已 disabled；phy-supply 若仍指向它会永久 -EPROBE_DEFER，
+ * 内核报 `rockchip-usb2phy: failed to create phy`，四个 USB 控制器全部 defer
+ * ⇒ 所有 USB 口失效、插盘不识别（LED 与风扇却正常，极易误判）。
+ * 厂商 rk3588-ztl-a588.dts 的同位写法也是挂常开 5V 轨（vcc5v0-usbcon），
+ * 与指示灯脚无关；本板对应节点为 vcc5v0_usb（无 gpio，always-on）。
+ */
 &u2phy0_otg {
 	status = "okay";
-	phy-supply = <&vcc5v0_host>;
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &u2phy1_otg {
 	status = "okay";
-	phy-supply = <&vcc5v0_host>;
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &u2phy2_host {
 	status = "okay";
-	phy-supply = <&vcc5v0_host>;
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &u2phy3_host {
 	status = "okay";
-	phy-supply = <&vcc5v0_host>;
+	phy-supply = <&vcc5v0_usb>;
 };
 
 &uart0 {
