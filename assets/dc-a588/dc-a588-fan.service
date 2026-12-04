@@ -1,0 +1,13 @@
+[Unit]
+Description=DC-A588: 12V fan (pwm3 / pwm-fan) fixed speed at boot
+Documentation=file:///usr/local/sbin/dc-a588-set-fan.sh
+After=local-fs.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/dc-a588-set-fan.sh 200
+
+[Install]
+WantedBy=multi-user.target

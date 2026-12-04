@@ -52,7 +52,7 @@
 | GPU | `gpu@fb000000` compatible 两串：`rockchip,rk3588-mali-csf` + `arm,mali-valhall`，okay；`gpu-panthor` 保持 disabled | 官方 T6 DTB 逐字同款。本内核 `DRM_PANFROST=m`/`DRM_PANTHOR=m`，`arm,mali-bifrost` 会被 panfrost 抢、`arm,mali-valhall-csf`/`rockchip,rk3588-mali` 会被 panthor 抢 |
 | NPU | `rockchip,rk3588-rknpu` 三核一体（fdab 三段 reg）+ `iommu@fdab9000` 四 bank；`npu@fdac/fdad` 与 `iommu@fdaca/fdada` 保持 disabled | 官方 T6 DTB 逐节点；lyw-hk 实机三核 +63% |
 | VPU/JPEG/RGA/IEP/AV1 | `mpp-service` + `rkv-decoder-v2` + `rkv-encoder-v2-core` ×2 + rga3/jpege/jpegd/iep 全开 | 飞牛厂商模块 of_match（lyw-hk 取证） |
-| WiFi AP6275P | `pcie2x1l0@fe170000` okay + PERST#=GPIO1_B4 + skip-scan-in-resume + **WL_REG_ON(GPIO0_C4) always-on regulator** | 厂商靠 wlan-platdata 的 rfkill-wlan 拉 WL_REG_ON，本树无该驱动，改固定 regulator 上电；缺则 PCIe 扫不到 43752 |
+| WiFi AP6275P | **整体关闭**：`pcie2x1l0@fe170000` disabled + `wifi_wl_reg_on`(GPIO0_C4) disabled | 2026-12-04 实机取证：上电、PCIe Gen1 x1 链路 up、`14e4:449d` 能枚举，但主线 brcmfmac 在固件握手处失败（`brcmf_pcie_download_fw_nvram: FW failed to initialize`）。这是 AP6275P/BCM43752a2 在主线 brcmfmac 上的已知问题（需特定版本厂商固件）；GG 线能正常用是因为跑 vendor 6.1 内核+厂商固件栈。本树不用 WiFi，故整条链路关闭，避免每次开机刷报错 |
 | 千兆口 | gmac0 rgmii-rxid + tx_delay + `eee-broken-1000t` | RTL8211F 静默丢包（H88K 实机踩过） |
 | HDMI 出 ×2 | hdmi0/1 okay + vp0/vp1 endpoint 图 | 出厂 okay |
 | HDMI 入 | hdmi_receiver okay + det GPIO2_13 | 出厂 okay |

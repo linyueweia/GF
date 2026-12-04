@@ -11,8 +11,10 @@
 # DC-A588 与 H88K 的判据差异：
 #   - model.id = dcztl,dc-a588
 #   - led：板上只有一颗 work LED（GPIO3_B7，DTB heartbeat 触发）
-#   - fan：本板无风扇硬件（厂商 DTS/官方真件 DTB 均无 pwm-fan 节点），
-#     fan 段为空数组；pwm-fancontrol.service 在 OS 层 mask（装配 3.6 自证），
+#   - fan：本板**有**风扇（2026-12-04 实机确认），但风扇由板级 DTS 的
+#     pwm-fan(pwm3) + vcc5v0-fan(GPIO4_A5) 和本仓 dc-a588-fan.service 直接控制，
+#     不交给 fnOS 面板的 fan 段（该段 schema 在官方件里未出现，乱填有风险）⇒
+#     fan 段保持空数组；pwm-fancontrol.service 仍在 OS 层 mask（装配 3.6 自证），
 #     空数组与 mask 双保险——若官方底座行为变化，装配会 fail 提醒复查。
 #
 # 用法:
@@ -72,10 +74,10 @@ def main(argv):
     # --- fan（本板无风扇硬件 → 空数组；服务已在 OS 层 mask）--------------
     fan = d.get("fan")
     req(isinstance(fan, list),
-        "fan 应为数组（本板无风扇硬件，固定 []）")
+        "fan 应为数组（本板风扇走板级 pwm-fan + dc-a588-fan.service，此段固定 []）")
     if isinstance(fan, list):
         if len(fan) != 0:
-            req(False, "本板无 pwm-fan 节点，fan 段必须为空数组（实际 %d 项）" % len(fan))
+            req(False, "fan 段必须为空数组（风扇由板级 pwm-fan 直接控制，实际 %d 项）" % len(fan))
 
     if errs:
         for e in errs:
@@ -84,7 +86,7 @@ def main(argv):
         return 1
 
     if not quiet:
-        print("  ✓ board.json 判据通过: model=%s led=%d fan=0（无风扇硬件，服务已 mask）"
+        print("  ✓ board.json 判据通过: model=%s led=%d fan=0（风扇由板级件控制，面板段留空）"
               % (model["id"], len(led)))
     return 0
 

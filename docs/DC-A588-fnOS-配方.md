@@ -90,8 +90,8 @@ uname -a                          # 6.18.18.cXXX-trim（官方飞牛内核）
 cat /proc/cmdline                 # root=PARTUUID/UUID=... cma=256M（无 614e0000）
 ls /dev/ttyS2                     # 在（无 fiq 抢占）
 grep -E "MemTotal|CmaTotal" /proc/meminfo
-lspci | grep -i wireless          # AP6275P 枚举
-dmesg | grep -iE 'brcmfmac|43752' # WiFi 固件加载
+lspci | grep -i wireless          # WiFi 已关闭 ⇒ 这里应当没有 Broadcom 设备
+dmesg | grep -iE 'brcmfmac|43752' # 应当一条都没有（PCIe 不使能 ⇒ 不 probe）
 ls /dev/dri 2>/dev/null           # GPU 驱动装好后应出现
 dmesg | grep -iE 'rknpu|rocket'   # NPU 三核
 lsblk                             # eMMC/TF/SATA
@@ -104,8 +104,10 @@ lsblk                             # eMMC/TF/SATA
 - 若 r35 u-boot 的 distro_bootcmd 扫不到 p1 的 boot.scr：
   检查串口 boot_targets 输出；备选方案是从 r35 boot.scr 改造（保 DDR init、
   换 root= 指向 p2）——但那属于自造引导链，除非三件套实机失败才考虑。
-- WiFi 起不来：先 `lspci` 看 43752 是否枚举（DT 层），再看固件
-  brcmfmac43752-pcie.bin 是否被 fnOS rootfs 携带。
+- WiFi **不再尝试**（2026-12-04 决定）：AP6275P 在主线 brcmfmac 上固件握手失败
+  （`FW failed to initialize`，`14e4:449d` 能枚举但 dongle 起不来），已把
+  `pcie2x1l0` 与 `wifi_wl_reg_on` 一并 disabled。要用 WiFi 请刷 GG 线固件
+  （vendor 6.1 内核 + 厂商固件）。
 
 ## 七、对齐 hk 的板级件（2026-11-30 深夜补齐，"彻底完美一致"）
 
@@ -113,8 +115,8 @@ hk 配方里四件 OS/板级层的东西，GF 全部按 hk 模式移植（判定
 
 | # | 件 | hk（H88K） | GF（DC-A588） | 依据 |
 |---|---|---|---|---|
-| 1 | board.json | assets/h88k（2 LED + 1 fan） | assets/dc-a588（1 work LED + fan:[]） | 板上只有一颗 work LED（GPIO3_B7）；无 pwm-fan 节点 |
-| 2 | mask 服务 | nut-monitor/nut-server/exim4 | 同款三条 + **pwm-fancontrol** | 本板无风扇硬件，服务必然 failed；hk 不 mask 是因为 H88K 有风扇 |
+| 1 | board.json | assets/h88k（2 LED + 1 fan） | assets/dc-a588（1 work LED + fan:[]） | 板上只有一颗 work LED，实机确证接 **GPIO4_B0**；风扇（5V+12V）由板级 pwm-fan/vcc5v0-fan 直接控制，不走面板 fan 段 |
+| 2 | mask 服务 | nut-monitor/nut-server/exim4 | 同款三条 + **pwm-fancontrol** | 基础镜像本无 pwm-fancontrol（已 find 确认）；保留 mask 纯防御：防上游旧式风扇控制与板级 pwm-fan 抢 pwm1 |
 | 3 | MAC 稳定件 | h88k-set-mac（r8169×2 + GMAC 无出厂 MAC） | dc-a588-set-mac（r8169 + dwmac_rk） | 真件 DTB ethernet@fe1b0000 无 mac-address 属性，与 hk 教训同源 |
 | 4 | NPU 钉死件 | 钉 NPU_CORE_0（官方 T6 DTB 只开 core0） | 钉 **NPU_CORE_ALL**（本仓 DTB 三核全开） | rknnlite 默认 AUTO 随机选核；两板 DTB 意图不同故钉值不同 |
 

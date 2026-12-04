@@ -156,7 +156,7 @@ if [[ -f "$BOOT_MNT/board.json" ]]; then
     [[ -f "$BOARD_CHECK" ]] || fail "缺 $BOARD_CHECK（board.json 判据）"
     cp -f "$BOARD_SRC" "$BOOT_MNT/board.json" || fail "board.json 拷贝失败"
     python3 "$BOARD_CHECK" "$BOOT_MNT/board.json" || fail "board.json 判据未通过"
-    ok "board.json ← assets/dc-a588/board.json（model + work LED；fan=[] 本板无风扇）"
+    ok "board.json ← assets/dc-a588/board.json（model + work LED；fan=[] 风扇走板级 pwm-fan）"
 else
     echo "  · p1 无 board.json（跳过，不判失败）"
 fi
@@ -173,9 +173,12 @@ echo "==== 3.7) OS 层修复（挂 p2 rootfs —— hk 3.6/3.6b 同款）===="
 #   nut-monitor / nut-server  无 UPS → 必 failed
 #   exim4                     只有 /etc/init.d/exim4（SysV），旧式只查 *.service
 #                             从不命中，systemd-sysv-generator 生成后启动即 failed
-# DC-A588 板级裁定（与 hk 唯一不同处）：本板无风扇硬件（厂商 DTS / 官方真件
-#   DTB 均无 pwm-fan 节点）→ pwm-fancontrol 永远无法成功，一并 mask；
-#   hk 不 mask 是因为 H88K 有风扇（board.json 的 fan 段是它的配置源）。
+# DC-A588 板级裁定：
+#   · 本板**有**风扇（2026-12-04 实机确认）：5V 风扇由 vcc5v0-fan(GPIO4_A5) 常开供电，
+#     12V 风扇走 pwm3(GPIO3_A2) + pwm-fan 调速，两者都在本仓板级 DTS 里。
+#   · pwm-fancontrol 这个 unit 在基础镜像里**并不存在**（find 查过），mask 只是个
+#     防御：万一上游以后塞进来一套旧式风扇控制，会和板级 dtb 的 pwm-fan 抢 pwm1。
+#     真正的转速由本仓的 dc-a588-fan.service 负责（见 3.7b）。
 ROOT_PART="${LOOP}p2"
 [[ -e "$ROOT_PART" ]] || fail "镜像没有 p2 (rootfs)"
 ROOT_MNT="$(mktemp -d)"
@@ -209,11 +212,11 @@ for u in $DC_MASK; do
         fi
     fi
 done
-# 自证②：pwm-fancontrol 必须 mask（与 hk 相反：H88K 有风扇不许 mask）
+# 自证②：pwm-fancontrol 必须 mask（防上游旧式风扇控制与板级 pwm-fan 抢 pwm1）
 ln -sf /dev/null "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service"
 [[ "$(readlink "$ROOT_MNT/etc/systemd/system/pwm-fancontrol.service")" == "/dev/null" ]] \
     || fail "pwm-fancontrol mask 失败"
-ok "mask pwm-fancontrol.service（本板无风扇硬件）"
+ok "mask pwm-fancontrol.service（基础镜像本无此 unit，纯防御）"
 
 # 3.7b MAC 稳定 + NPU 三核钉死件（hk 3.6b 同款模式，DC-A588 版）
 install -Dm755 "$SELF_DIR/assets/dc-a588/dc-a588-set-mac.sh" \
@@ -242,6 +245,24 @@ ln -sf ../dc-a588-fix-rknn-core.service \
 [[ -L "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fix-rknn-core.service" ]] \
     || fail "自证：dc-a588-fix-rknn-core.service 未 enable"
 ok "已装 NPU 钉死件（rknnlite 默认 core_mask AUTO→ALL 三核并行；本板 DTB 三核全开，与 hk 钉 CORE_0 的差异已注明）"
+
+# 3.7b-2 风扇定速件（2026-12-04 实机验证）
+#   · 5V 风扇：vcc5v0-fan(GPIO4_A5) 由板级 DTS 常开，无需用户态干预；
+#   · 12V 风扇：pwm3(GPIO3_A2) → pwm-fan，驱动 probe 后默认满速 255，
+#     本服务把它降到 200（约 78%）稳态，降低噪音。
+#   · 无风扇 / 驱动未加载时脚本静默退出，不会让开机失败。
+install -Dm755 "$SELF_DIR/assets/dc-a588/dc-a588-set-fan.sh" \
+    "$ROOT_MNT/usr/local/sbin/dc-a588-set-fan.sh" || fail "装 dc-a588-set-fan.sh 失败"
+install -Dm644 "$SELF_DIR/assets/dc-a588/dc-a588-fan.service" \
+    "$ROOT_MNT/etc/systemd/system/dc-a588-fan.service" || fail "装 dc-a588-fan.service 失败"
+ln -sf ../dc-a588-fan.service \
+    "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fan.service" \
+    || fail "使能 dc-a588-fan.service 失败"
+[[ -x "$ROOT_MNT/usr/local/sbin/dc-a588-set-fan.sh" ]] \
+    || fail "自证：dc-a588-set-fan.sh 未就位或不可执行"
+[[ -L "$ROOT_MNT/etc/systemd/system/multi-user.target.wants/dc-a588-fan.service" ]] \
+    || fail "自证：dc-a588-fan.service 未 enable"
+ok "已装风扇定速件（12V: pwm1=200；5V 由 vcc5v0-fan 常开）"
 
 # 3.7c fstab 根项规范化 —— 只解决「挂根」这一件事
 # 官方基镜像自带 /etc/fstab，其 / 项可能是写死的块设备名（/dev/mmcblk0p2 之类）。
